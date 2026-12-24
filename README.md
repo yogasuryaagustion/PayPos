@@ -1,36 +1,106 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# PayPos
 
-## Getting Started
+Sistem kasir (POS) dan manajemen penjualan untuk restoran dan kafe.
+Dibangun dengan Next.js 16 (App Router), Supabase (Postgres + Auth + Realtime), Tailwind CSS, dan desain Cupertino.
 
-First, run the development server:
+## Fitur
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
-```
+1. **Fondasi** — autentikasi Supabase, peran (admin, manajer, kasir, dapur), izin granular, RLS.
+2. **Menu** — kategori, produk, variasi, grup topping, harga.
+3. **Kasir** — keranjang, dine-in/takeaway, pesanan, sesi kas, struk cetak.
+4. **Dapur** — layar pesanan realtime, status persiapan, pemisahan makanan/minuman.
+5. **Inventaris & pembayaran** — bahan baku, resep produk, pergerakan stok otomatis dari pesanan, pembayaran tunai dan QRIS.
+6. **Analitik & produksi** — laporan penjualan dan keuangan dengan filter tanggal, rekonsiliasi sesi kas, header keamanan, indeks performa, halaman error, dan panduan deploy.
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## Persyaratan
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+- Node.js 20 atau lebih baru
+- Proyek Supabase (URL, publishable key, service-role key)
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## Persiapan lokal
 
-## Learn More
+1. Pasang dependensi:
 
-To learn more about Next.js, take a look at the following resources:
+   ```bash
+   npm install
+   ```
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+2. Salin `.env.example` menjadi `.env.local`, lalu isi nilai Supabase dan akun admin awal.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+3. Terapkan semua migrasi di `supabase/migrations/` secara berurutan (`0001` sampai `0007`) ke database Supabase.
 
-## Deploy on Vercel
+4. Buat akun administrator pertama:
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+   ```bash
+   node scripts/seed-admin.mjs
+   ```
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+   Skrip membaca `SEED_ADMIN_EMAIL` dan `SEED_ADMIN_PASSWORD` dari `.env.local`.
+
+5. Jalankan server pengembangan:
+
+   ```bash
+   npm run dev
+   ```
+
+   Buka `http://localhost:3000`, lalu masuk dengan akun admin.
+
+## Skrip
+
+| Perintah | Kegunaan |
+| --- | --- |
+| `npm run dev` | Server pengembangan |
+| `npm run build` | Build produksi |
+| `npm run start` | Menjalankan hasil build produksi |
+| `npm run lint` | ESLint |
+| `npm run typecheck` | Pemeriksaan TypeScript |
+
+## Peran dan akses
+
+- **Admin**: semua izin.
+- **Manajer**: semua izin kecuali `users.manage` dan `settings.manage`.
+- **Kasir**: dasbor, lihat menu, kasir, pesanan, pembayaran.
+- **Dapur**: dasbor, lihat menu, lihat pesanan, layar dapur.
+
+Halaman dilindungi di server (`requirePermission`), dan setiap server action memeriksa izin sebelum menulis data dengan service-role client. Tabel publik memakai RLS untuk baca; tulis hanya lewat server action.
+
+## Keamanan
+
+- RLS aktif di semua tabel publik; tulis dicabut dari peran `authenticated` dan `anon`.
+- Server action memvalidasi input dengan Zod dan memeriksa sesi serta izin.
+- Service-role key hanya dipakai di server dan tidak pernah diekspos ke browser.
+- Header keamanan global diatur di `next.config.ts`: `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, dan `Strict-Transport-Security`.
+- `x-powered-by` dinonaktifkan.
+- Halaman error dan 404 kustom tersedia di `app/error.tsx` dan `app/not-found.tsx`.
+
+## Performa
+
+- Halaman membaca data di Server Component dengan query paralel dan dibungkus `Suspense` (streaming skeleton).
+- Indeks database untuk laporan ditambahkan di migrasi `0007` (`orders`, `order_items`, `cash_sessions`, `stock_movements`).
+- Halaman laporan membatasi rentang hingga 366 hari dan maksimal 1000 pesanan.
+- `lucide-react` dan `recharts` sudah dioptimalkan otomatis oleh Next.js.
+
+## Deploy
+
+### Vercel
+
+1. Hubungkan repositori ke Vercel (framework terdeteksi otomatis: Next.js).
+2. Tambahkan environment variable: `NEXT_PUBLIC_SITE_URL`, `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SERVICE_ROLE_KEY`.
+3. Jalankan `npm run build` secara lokal untuk memastikan build lulus.
+4. Deploy. Setelah live, isi `NEXT_PUBLIC_SITE_URL` dengan domain produksi.
+
+### Self-host (Node.js)
+
+1. Jalankan `npm ci && npm run build`.
+2. Jalankan `npm run start` di belakang reverse proxy HTTPS (misalnya nginx) dengan buffering streaming dimatikan.
+3. Setel environment variable yang sama seperti di atas.
+4. Untuk lebih dari satu instance, setel `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` yang sama di semua instance.
+
+### Daftar periksa sebelum produksi
+
+- [ ] Semua migrasi `supabase/migrations/` sudah diterapkan.
+- [ ] Akun admin dibuat dan password default diganti.
+- [ ] `.env.local` tidak masuk repositori (sudah di `.gitignore`).
+- [ ] `npm run lint`, `npm run typecheck`, dan `npm run build` lulus.
+- [ ] Halaman `/laporan` dapat dibuka admin/manajer dan ditolak untuk kasir/dapur.
+- [ ] Aplikasi diakses lewat HTTPS sehingga header HSTS aktif.

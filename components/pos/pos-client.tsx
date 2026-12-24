@@ -1,0 +1,1011 @@
+"use client";
+
+import { useMemo, useState, useTransition } from "react";
+import {
+  Check,
+  LoaderCircle,
+  Minus,
+  Pencil,
+  Plus,
+  QrCode,
+  Search,
+  Trash2,
+  X,
+} from "lucide-react";
+import { createOrder } from "@/app/actions/pos";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { InlineAlert } from "@/components/ui/flash";
+import { Input } from "@/components/ui/input";
+import { formatRupiah } from "@/lib/menu/format";
+import type { OrderType, PaymentMethod } from "@/lib/pos/order";
+import type {
+  PosCategory,
+  PosModifierGroup,
+  PosProduct,
+} from "@/lib/pos/types";
+import { cn } from "@/lib/cn";
+
+type CartModifier = { id: string; name: string; price: number; groupName: string };
+
+type CartLine = {
+  key: string;
+  productId: string;
+  productName: string;
+  variantId: string | null;
+  variantName: string | null;
+  unitPrice: number;
+  modifiers: CartModifier[];
+  quantity: number;
+  note: string;
+};
+
+type DialogSelection = {
+  variantId: string | null;
+  modifierIds: string[];
+  quantity: number;
+  note: string;
+};
+
+type DialogState = {
+  product: PosProduct;
+  editingKey: string | null;
+  initial?: DialogSelection;
+};
+
+function startPrice(product: PosProduct) {
+  if (product.variants.length === 0) return product.basePrice;
+  return Math.min(...product.variants.map((variant) => variant.price));
+}
+
+function lineKey(
+  productId: string,
+  variantId: string | null,
+  modifierIds: string[],
+  note: string,
+) {
+  return `${productId}|${variantId ?? ""}|${[...modifierIds].sort().join(",")}|${note}`;
+}
+
+function lineUnitPrice(line: CartLine) {
+  return (
+    line.unitPrice + line.modifiers.reduce((sum, item) => sum + item.price, 0)
+  );
+}
+
+function requiredMin(group: PosModifierGroup) {
+  return group.isRequired
+    ? Math.max(1, group.minSelect)
+    : Math.max(0, group.minSelect);
+}
+
+function paymentSuggestions(total: number) {
+  if (total <= 0) return [];
+  const candidates = [10_000, 20_000, 50_000, 100_000]
+    .map((step) => Math.ceil(total / step) * step)
+    .filter((value) => value > total);
+  return Array.from(new Set(candidates)).slice(0, 3);
+}
+
+export function PosClient({
+  products,
+  categories,
+}: {
+  products: PosProduct[];
+  categories: PosCategory[];
+}) {
+  const [cart, setCart] = useState<CartLine[]>([]);
+  const [orderType, setOrderType] = useState<OrderType>("dine_in");
+  const [tableNumber, setTableNumber] = useState("");
+  const [customerName, setCustomerName] = useState("");
+  const [notes, setNotes] = useState("");
+  const [paidInput, setPaidInput] = useState("");
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("cash");
+  const [qrisDialog, setQrisDialog] = useState(false);
+  const [query, setQuery] = useState("");
+  const [categoryId, setCategoryId] = useState("all");
+  const [dialog, setDialog] = useState<DialogState | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [pending, startTransition] = useTransition();
+
+  const filteredProducts = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return products.filter((product) => {
+      if (categoryId !== "all" && product.categoryId !== categoryId) {
+        return false;
+      }
+      if (q && !product.name.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [products, query, categoryId]);
+
+  const total = cart.reduce(
+    (sum, line) => sum + lineUnitPrice(line) * line.quantity,
+    0,
+  );
+  const paid = paidInput ? Number(paidInput.replace(/[^0-9]/g, "") || 0) : 0;
+  const change = paid - total;
+  const itemCount = cart.reduce((sum, line) => sum + line.quantity, 0);
+
+  function addLine(line: CartLine) {
+    setCart((current) => {
+      const existing = current.find((item) => item.key === line.key);
+      if (existing) {
+        return current.map((item) =>
+          item.key === line.key
+            ? {
+                ...item,
+                quantity: Math.min(99, item.quantity + line.quantity),
+              }
+            : item,
+        );
+      }
+      return [...current, line];
+    });
+  }
+
+  function handleConfirm(selection: DialogSelection) {
+    if (!dialog) return;
+    const { product, editingKey } = dialog;
+    const variant =
+      product.variants.find((item) => item.id === selection.variantId) ?? null;
+    if (product.variants.length > 0 && !variant) return;
+
+    const modifiers: CartModifier[] = [];
+    for (const group of product.groups) {
+      for (const option of group.options) {
+        if (selection.modifierIds.includes(option.id)) {
+          modifiers.push({
+            id: option.id,
+            name: option.name,
+            price: option.price,
+            groupName: group.name,
+          });
+        }
+      }
+    }
+
+    const note = selection.note.trim();
+    const line: CartLine = {
+      key: lineKey(
+        product.id,
+        variant?.id ?? null,
+        modifiers.map((modifier) => modifier.id),
+        note,
+      ),
+      productId: product.id,
+      productName: product.name,
+      variantId: variant?.id ?? null,
+      variantName: variant?.name ?? null,
+      unitPrice: variant ? variant.price : product.basePrice,
+      modifiers,
+      quantity: selection.quantity,
+      note,
+    };
+
+    if (editingKey) {
+      setCart((current) => {
+        const rest = current.filter((item) => item.key !== editingKey);
+        const existing = rest.find((item) => item.key === line.key);
+        if (existing) {
+          return rest.map((item) =>
+            item.key === line.key
+              ? {
+                  ...item,
+                  quantity: Math.min(99, item.quantity + line.quantity),
+                }
+              : item,
+          );
+        }
+        return [...rest, line];
+      });
+    } else {
+      addLine(line);
+    }
+    setDialog(null);
+  }
+
+  function changeQuantity(key: string, delta: number) {
+    setCart((current) =>
+      current.map((line) =>
+        line.key === key
+          ? { ...line, quantity: Math.min(99, Math.max(1, line.quantity + delta)) }
+          : line,
+      ),
+    );
+  }
+
+  function removeLine(key: string) {
+    setCart((current) => current.filter((line) => line.key !== key));
+  }
+
+  function submitOrder(method: PaymentMethod) {
+    if (pending) return;
+    if (cart.length === 0) {
+      setError("Keranjang masih kosong. Pilih produk terlebih dahulu.");
+      return;
+    }
+    if (method === "cash" && paid < total) {
+      setError("Uang dibayar kurang dari total tagihan.");
+      return;
+    }
+    setError(null);
+
+    startTransition(async () => {
+      const result = await createOrder({
+        items: cart.map((line) => ({
+          productId: line.productId,
+          variantId: line.variantId,
+          modifierIds: line.modifiers.map((modifier) => modifier.id),
+          quantity: line.quantity,
+          note: line.note || undefined,
+        })),
+        orderType,
+        paymentMethod: method,
+        tableNumber: orderType === "dine_in" ? tableNumber : undefined,
+        customerName: customerName || undefined,
+        notes: notes || undefined,
+        paidAmount: method === "cash" ? paid : total,
+      });
+      if (result?.error) {
+        setError(result.error);
+      }
+    });
+  }
+
+  return (
+    <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_360px] lg:items-start">
+      <section className="space-y-4">
+        <div className="ios-card space-y-3 p-4">
+          <div className="relative">
+            <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-ios-gray" />
+            <Input
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Cari produk…"
+              aria-label="Cari produk"
+              className="h-11 bg-white/60 pl-10 text-[14px]"
+            />
+          </div>
+          <div className="flex gap-2 overflow-x-auto pb-1">
+            <button
+              type="button"
+              onClick={() => setCategoryId("all")}
+              className={cn(
+                "h-10 shrink-0 cursor-pointer rounded-full px-5 text-[14px] font-semibold transition",
+                categoryId === "all"
+                  ? "bg-gradient-to-b from-[#1f8cff] to-[#0066f5] text-white shadow-[0_10px_20px_-8px_rgba(0,102,245,0.75)]"
+                  : "border border-white/85 bg-white/55 text-ios-label shadow-[0_8px_18px_-12px_rgba(60,80,150,0.45)] hover:bg-white/80",
+              )}
+            >
+              Semua
+            </button>
+            {categories.map((category) => (
+              <button
+                key={category.id}
+                type="button"
+                onClick={() => setCategoryId(category.id)}
+                className={cn(
+                  "h-10 shrink-0 cursor-pointer rounded-full px-5 text-[14px] font-semibold transition",
+                  categoryId === category.id
+                    ? "bg-gradient-to-b from-[#1f8cff] to-[#0066f5] text-white shadow-[0_10px_20px_-8px_rgba(0,102,245,0.75)]"
+                    : "border border-white/85 bg-white/55 text-ios-label shadow-[0_8px_18px_-12px_rgba(60,80,150,0.45)] hover:bg-white/80",
+                )}
+              >
+                {category.name}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {filteredProducts.length === 0 ? (
+          <div className="ios-card px-5 py-10 text-center text-[14px] text-ios-secondary">
+            {products.length === 0
+              ? "Belum ada produk aktif. Tambah produk di halaman Menu."
+              : "Tidak ada produk yang cocok."}
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+            {filteredProducts.map((product) => {
+              const hasOptions =
+                product.variants.length > 0 || product.groups.length > 0;
+              return (
+                <button
+                  key={product.id}
+                  type="button"
+                  onClick={() => setDialog({ product, editingKey: null })}
+                  className="ios-card flex cursor-pointer flex-col items-start gap-1.5 p-4 text-left transition hover:-translate-y-0.5 hover:shadow-ios-pop active:scale-[0.99]"
+                >
+                  <span className="text-[15px] leading-snug font-semibold">
+                    {product.name}
+                  </span>
+                  {product.categoryName ? (
+                    <span
+                      className={cn(
+                        "rounded-full px-2.5 py-0.5 text-[11px] font-semibold",
+                        product.categoryName.toLowerCase() === "minuman"
+                          ? "bg-ios-blue-soft text-ios-blue"
+                          : "bg-ios-orange/20 text-[#b25e00]",
+                      )}
+                    >
+                      {product.categoryName}
+                    </span>
+                  ) : null}
+                  <span className="mt-auto pt-2 text-[15px] font-bold text-ios-blue">
+                    {product.variants.length > 0 ? "Mulai " : ""}
+                    {formatRupiah(startPrice(product))}
+                  </span>
+                  <span className="text-[11px] text-ios-gray">
+                    {hasOptions ? "Ada variasi/topping" : "Tanpa variasi"}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      <aside className="ios-card space-y-4 p-5 lg:sticky lg:top-[104px]">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-[18px] font-semibold tracking-[-0.02em]">
+            Keranjang
+          </h2>
+          {itemCount > 0 ? (
+            <button
+              type="button"
+              onClick={() => setCart([])}
+              className="cursor-pointer text-[13px] font-medium text-ios-red hover:underline"
+            >
+              Kosongkan
+            </button>
+          ) : null}
+        </div>
+
+        <div className="grid grid-cols-2 gap-1 rounded-full bg-white/35 p-1">
+          {(["dine_in", "takeaway"] as const).map((type) => (
+            <button
+              key={type}
+              type="button"
+              onClick={() => setOrderType(type)}
+              aria-pressed={orderType === type}
+              className={cn(
+                "h-10 cursor-pointer rounded-full text-[13px] font-semibold transition",
+                orderType === type
+                  ? "bg-white text-ios-label shadow-[0_1px_3px_rgba(0,0,0,0.08)]"
+                  : "text-ios-secondary hover:text-ios-label",
+              )}
+            >
+              {type === "dine_in" ? "Dine In" : "Take Away"}
+            </button>
+          ))}
+        </div>
+
+        {orderType === "dine_in" ? (
+          <Input
+            value={tableNumber}
+            onChange={(event) => setTableNumber(event.target.value)}
+            placeholder="Nomor meja (opsional)"
+            aria-label="Nomor meja"
+            maxLength={20}
+            className="h-11 text-[14px]"
+          />
+        ) : null}
+
+        {cart.length === 0 ? (
+          <p className="rounded-2xl border border-dashed border-white/80 bg-white/25 px-4 py-7 text-center text-[13px] text-ios-secondary">
+            Belum ada item. Pilih produk di sebelah kiri.
+          </p>
+        ) : (
+          <ul className="max-h-[300px] space-y-2.5 overflow-y-auto pr-0.5">
+            {cart.map((line) => (
+              <li
+                key={line.key}
+                className="rounded-2xl border border-white/65 bg-white/25 p-3"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-[14px] leading-snug font-semibold">
+                      {line.productName}
+                    </p>
+                    {line.variantName ? (
+                      <p className="text-[12px] text-ios-secondary">
+                        {line.variantName}
+                      </p>
+                    ) : null}
+                    {line.modifiers.length > 0 ? (
+                      <p className="text-[12px] leading-snug text-ios-secondary">
+                        +{" "}
+                        {line.modifiers
+                          .map((modifier) =>
+                            modifier.price > 0
+                              ? `${modifier.name} (${formatRupiah(modifier.price)})`
+                              : modifier.name,
+                          )
+                          .join(", ")}
+                      </p>
+                    ) : null}
+                    {line.note ? (
+                      <p className="text-[12px] text-ios-secondary italic">
+                        &ldquo;{line.note}&rdquo;
+                      </p>
+                    ) : null}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const product = products.find(
+                          (item) => item.id === line.productId,
+                        );
+                        if (!product) return;
+                        setDialog({
+                          product,
+                          editingKey: line.key,
+                          initial: {
+                            variantId: line.variantId,
+                            modifierIds: line.modifiers.map((m) => m.id),
+                            quantity: line.quantity,
+                            note: line.note,
+                          },
+                        });
+                      }}
+                      className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-ios-secondary hover:bg-ios-fill"
+                      aria-label={`Ubah ${line.productName}`}
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => removeLine(line.key)}
+                      className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-ios-red hover:bg-ios-red/10"
+                      aria-label={`Hapus ${line.productName}`}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="mt-2 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => changeQuantity(line.key, -1)}
+                      className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg bg-ios-fill text-ios-label hover:bg-ios-fill-strong"
+                      aria-label="Kurangi jumlah"
+                    >
+                      <Minus className="h-3.5 w-3.5" />
+                    </button>
+                    <span className="w-7 text-center text-[14px] font-semibold">
+                      {line.quantity}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => changeQuantity(line.key, 1)}
+                      className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg bg-ios-fill text-ios-label hover:bg-ios-fill-strong"
+                      aria-label="Tambah jumlah"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <span className="text-[14px] font-semibold">
+                    {formatRupiah(lineUnitPrice(line) * line.quantity)}
+                  </span>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        <div className="space-y-2 border-t border-white/55 pt-3 text-[14px]">
+          <div className="flex items-center justify-between">
+            <span className="text-ios-secondary">Total</span>
+            <span className="text-[24px] font-bold tracking-[-0.03em]">
+              {formatRupiah(total)}
+            </span>
+          </div>
+          <div className="grid gap-2">
+            <label
+              htmlFor="pos-customer"
+              className="text-[13px] font-medium text-ios-secondary"
+            >
+              Nama pelanggan (opsional)
+            </label>
+            <Input
+              id="pos-customer"
+              value={customerName}
+              onChange={(event) => setCustomerName(event.target.value)}
+              placeholder="Contoh: Budi"
+              maxLength={80}
+              className="h-11 text-[14px]"
+            />
+          </div>
+          <div className="grid gap-2">
+            <label
+              htmlFor="pos-notes"
+              className="text-[13px] font-medium text-ios-secondary"
+            >
+              Catatan pesanan (opsional)
+            </label>
+            <Input
+              id="pos-notes"
+              value={notes}
+              onChange={(event) => setNotes(event.target.value)}
+              placeholder="Contoh: tanpa bawang"
+              maxLength={300}
+              className="h-11 text-[14px]"
+            />
+          </div>
+        </div>
+
+        <div className="space-y-2 border-t border-white/55 pt-3">
+          <div className="grid grid-cols-2 gap-1 rounded-full bg-white/35 p-1">
+            {(["cash", "qris"] as const).map((method) => (
+              <button
+                key={method}
+                type="button"
+                onClick={() => {
+                  setPaymentMethod(method);
+                  setError(null);
+                }}
+                aria-pressed={paymentMethod === method}
+                className={cn(
+                  "flex h-10 cursor-pointer items-center justify-center rounded-full text-[13px] font-semibold transition",
+                  paymentMethod === method
+                    ? "bg-white text-ios-label shadow-[0_1px_3px_rgba(0,0,0,0.08)]"
+                    : "text-ios-secondary hover:text-ios-label",
+                )}
+              >
+                {method === "cash" ? "Tunai" : "QRIS"}
+              </button>
+            ))}
+          </div>
+
+          {paymentMethod === "cash" ? (
+            <>
+              <label
+                htmlFor="pos-paid"
+                className="flex items-center gap-1.5 text-[13px] font-semibold text-ios-label"
+              >
+                Tunai diterima
+              </label>
+              <Input
+                id="pos-paid"
+                value={paidInput}
+                onChange={(event) => setPaidInput(event.target.value)}
+                inputMode="numeric"
+                placeholder="Masukkan nominal"
+                autoComplete="off"
+                className="h-11 text-[14px]"
+              />
+              <div className="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  disabled={total <= 0}
+                  onClick={() => setPaidInput(String(total))}
+                  className="cursor-pointer rounded-full border border-white/85 bg-white/60 px-3.5 py-1.5 text-[12px] font-semibold text-ios-label shadow-[0_6px_14px_-10px_rgba(60,80,150,0.45)] transition hover:bg-white/85 disabled:pointer-events-none disabled:opacity-50"
+                >
+                  Uang pas
+                </button>
+                {paymentSuggestions(total).map((value) => (
+                  <button
+                    key={value}
+                    type="button"
+                    onClick={() => setPaidInput(String(value))}
+                    className="cursor-pointer rounded-full border border-white/80 bg-white/45 px-3.5 py-1.5 text-[12px] font-semibold text-ios-label transition hover:bg-white/75"
+                  >
+                    {formatRupiah(value)}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center justify-between text-[14px]">
+                <span className="text-ios-secondary">Kembalian</span>
+                <span
+                  className={cn(
+                    "font-semibold",
+                    total > 0 && change < 0 ? "text-ios-red" : "text-[#1f8f3f]",
+                  )}
+                >
+                  {total > 0 && change < 0
+                    ? `Kurang ${formatRupiah(Math.abs(change))}`
+                    : formatRupiah(Math.max(0, change))}
+                </span>
+              </div>
+            </>
+          ) : (
+            <div className="rounded-2xl bg-ios-blue-soft px-4 py-3.5 text-[13px] text-ios-blue">
+              <p className="flex items-center gap-1.5 font-semibold">
+                <QrCode className="h-4 w-4" />
+                Pembayaran QRIS
+              </p>
+              <p className="mt-1 leading-relaxed">
+                Minta pelanggan memindai QRIS toko, lalu tekan tombol terima
+                pembayaran setelah dana masuk. Nominal tercatat pas sebesar
+                total tagihan.
+              </p>
+            </div>
+          )}
+        </div>
+
+        {error ? <InlineAlert message={error} /> : null}
+
+        <Button
+          type="button"
+          className="w-full"
+          disabled={
+            pending ||
+            cart.length === 0 ||
+            (paymentMethod === "cash" && paid < total)
+          }
+          onClick={() => {
+            if (paymentMethod === "qris") {
+              if (cart.length === 0) return;
+              setError(null);
+              setQrisDialog(true);
+            } else {
+              submitOrder("cash");
+            }
+          }}
+        >
+          {pending ? (
+            <>
+              <LoaderCircle className="h-4 w-4 animate-spin" />
+              Menyimpan…
+            </>
+          ) : paymentMethod === "qris" ? (
+            <>
+              Terima pembayaran QRIS
+            </>
+          ) : (
+            <>
+              Bayar &amp; simpan pesanan
+            </>
+          )}
+        </Button>
+      </aside>
+
+      {dialog ? (
+        <ProductOptionDialog
+          key={`${dialog.product.id}-${dialog.editingKey ?? "new"}`}
+          product={dialog.product}
+          initial={dialog.initial}
+          editing={dialog.editingKey !== null}
+          onCancel={() => setDialog(null)}
+          onConfirm={handleConfirm}
+        />
+      ) : null}
+
+      {qrisDialog ? (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/25 backdrop-blur-sm sm:items-center sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Konfirmasi pembayaran QRIS"
+          onClick={() => {
+            if (!pending) setQrisDialog(false);
+          }}
+        >
+          <div
+            className="ios-glass-panel w-full max-w-sm rounded-t-[26px] p-5 shadow-ios-pop sm:rounded-[26px]"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="flex h-11 w-11 items-center justify-center rounded-[14px] bg-ios-blue-soft text-ios-blue">
+              <QrCode className="h-5 w-5" />
+            </div>
+            <h2 className="mt-3 text-[20px] leading-tight font-semibold tracking-[-0.02em]">
+              Konfirmasi QRIS
+            </h2>
+            <p className="mt-1.5 text-[14px] leading-relaxed text-ios-secondary">
+              Pastikan pelanggan sudah memindai QRIS toko dan pembayaran
+              sebesar berikut sudah diterima.
+            </p>
+            <p className="mt-3 rounded-2xl bg-ios-fill px-4 py-3 text-[22px] font-semibold tracking-[-0.02em]">
+              {formatRupiah(total)}
+            </p>
+            <div className="mt-4 flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={pending}
+                onClick={() => setQrisDialog(false)}
+              >
+                Batal
+              </Button>
+              <Button
+                type="button"
+                disabled={pending}
+                onClick={() => {
+                  setQrisDialog(false);
+                  submitOrder("qris");
+                }}
+              >
+                {pending ? (
+                  <LoaderCircle className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Check className="h-4 w-4" />
+                )}
+                Pembayaran diterima
+              </Button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function ProductOptionDialog({
+  product,
+  initial,
+  editing,
+  onCancel,
+  onConfirm,
+}: {
+  product: PosProduct;
+  initial?: DialogSelection;
+  editing: boolean;
+  onCancel: () => void;
+  onConfirm: (selection: DialogSelection) => void;
+}) {
+  const [variantId, setVariantId] = useState<string | null>(() => {
+    if (product.variants.length === 0) return null;
+    if (
+      initial?.variantId &&
+      product.variants.some((variant) => variant.id === initial.variantId)
+    ) {
+      return initial.variantId;
+    }
+    return product.variants[0].id;
+  });
+  const [selectedIds, setSelectedIds] = useState<string[]>(() =>
+    (initial?.modifierIds ?? []).filter((id) =>
+      product.groups.some((group) =>
+        group.options.some((option) => option.id === id),
+      ),
+    ),
+  );
+  const [quantity, setQuantity] = useState(initial?.quantity ?? 1);
+  const [note, setNote] = useState(initial?.note ?? "");
+
+  const variant =
+    product.variants.find((item) => item.id === variantId) ?? null;
+  const basePrice = variant ? variant.price : product.basePrice;
+
+  const selectedModifiers = product.groups.flatMap((group) =>
+    group.options.filter((option) => selectedIds.includes(option.id)),
+  );
+  const modifiersTotal = selectedModifiers.reduce(
+    (sum, option) => sum + option.price,
+    0,
+  );
+  const lineTotal = (basePrice + modifiersTotal) * quantity;
+
+  let validationError: string | null = null;
+  if (product.variants.length > 0 && !variant) {
+    validationError = "Pilih variasi terlebih dahulu.";
+  }
+  if (!validationError) {
+    for (const group of product.groups) {
+      const count = group.options.filter((option) =>
+        selectedIds.includes(option.id),
+      ).length;
+      const min = requiredMin(group);
+      if (count < min) {
+        validationError = `Pilih minimal ${min} pilihan untuk ${group.name}.`;
+        break;
+      }
+    }
+  }
+
+  function toggleOption(group: PosModifierGroup, optionId: string) {
+    setSelectedIds((current) => {
+      if (current.includes(optionId)) {
+        return current.filter((id) => id !== optionId);
+      }
+      const groupOptionIds = new Set(group.options.map((option) => option.id));
+      const selectedInGroup = current.filter((id) => groupOptionIds.has(id));
+      if (selectedInGroup.length >= group.maxSelect) {
+        const drop = selectedInGroup[0];
+        return [...current.filter((id) => id !== drop), optionId];
+      }
+      return [...current, optionId];
+    });
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/25 backdrop-blur-sm sm:items-center sm:p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label={product.name}
+      onClick={onCancel}
+    >
+      <div
+        className="ios-glass-panel max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-t-[26px] p-5 shadow-ios-pop sm:rounded-[26px]"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h2 className="text-[20px] leading-tight font-semibold tracking-[-0.02em]">
+              {product.name}
+            </h2>
+            <p className="mt-0.5 text-[13px] text-ios-secondary">
+              {editing ? "Ubah item keranjang" : formatRupiah(basePrice)}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onCancel}
+            className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-ios-secondary hover:bg-ios-fill"
+            aria-label="Tutup"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="mt-4 space-y-4">
+          {product.variants.length > 0 ? (
+            <div>
+              <p className="mb-2 text-[13px] font-semibold text-ios-secondary">
+                Variasi
+              </p>
+              <div className="space-y-2">
+                {product.variants.map((item) => (
+                  <label
+                    key={item.id}
+                    className={cn(
+                      "flex cursor-pointer items-center gap-3 rounded-2xl border px-3.5 py-3 text-[14px] transition",
+                      variantId === item.id
+                        ? "border-ios-blue bg-ios-blue-soft/70"
+                        : "border-white/70 bg-white/30 hover:bg-white/55",
+                    )}
+                  >
+                    <input
+                      type="radio"
+                      name="variant"
+                      checked={variantId === item.id}
+                      onChange={() => setVariantId(item.id)}
+                      className="h-4 w-4 accent-[#007aff]"
+                    />
+                    <span className="flex-1 font-medium">{item.name}</span>
+                    <span>{formatRupiah(item.price)}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          {product.groups.map((group) => {
+            const count = group.options.filter((option) =>
+              selectedIds.includes(option.id),
+            ).length;
+            const min = requiredMin(group);
+            return (
+              <div key={group.id}>
+                <div className="mb-2 flex flex-wrap items-center gap-2">
+                  <p className="text-[13px] font-semibold text-ios-secondary">
+                    {group.name}
+                  </p>
+                  {min > 0 ? (
+                    <Badge className="bg-ios-orange/15 text-[#b25e00]">
+                      Wajib
+                    </Badge>
+                  ) : null}
+                  <Badge>
+                    {group.maxSelect > 1
+                      ? `Pilih ${min}–${group.maxSelect}`
+                      : min > 0
+                        ? "Pilih 1"
+                        : "Opsional"}
+                  </Badge>
+                </div>
+                <div className="space-y-2">
+                  {group.options.map((option) => {
+                    const checked = selectedIds.includes(option.id);
+                    const disabled =
+                      !checked &&
+                      group.maxSelect === 1 &&
+                      count >= group.maxSelect;
+                    return (
+                      <label
+                        key={option.id}
+                        className={cn(
+                          "flex items-center gap-3 rounded-2xl border px-3.5 py-2.5 text-[14px] transition",
+                          checked
+                            ? "border-ios-blue bg-ios-blue-soft/70"
+                            : "border-white/70 bg-white/30 hover:bg-white/55",
+                          disabled && "cursor-not-allowed opacity-60",
+                        )}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleOption(group, option.id)}
+                          className="h-4 w-4 accent-[#007aff]"
+                        />
+                        <span className="flex-1 font-medium">
+                          {option.name}
+                        </span>
+                        <span className="text-[13px] text-ios-secondary">
+                          {option.price > 0
+                            ? `+${formatRupiah(option.price)}`
+                            : "Gratis"}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+
+          <div className="grid gap-3 sm:grid-cols-[150px_1fr]">
+            <div>
+              <p className="mb-2 text-[13px] font-semibold text-ios-secondary">
+                Jumlah
+              </p>
+              <div className="flex items-center gap-1 rounded-2xl bg-ios-fill p-1">
+                <button
+                  type="button"
+                  onClick={() => setQuantity((value) => Math.max(1, value - 1))}
+                  className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl bg-white text-ios-label shadow-[0_1px_2px_rgba(0,0,0,0.06)]"
+                  aria-label="Kurangi jumlah"
+                >
+                  <Minus className="h-4 w-4" />
+                </button>
+                <span className="flex-1 text-center text-[15px] font-semibold">
+                  {quantity}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setQuantity((value) => Math.min(99, value + 1))}
+                  className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl bg-white text-ios-label shadow-[0_1px_2px_rgba(0,0,0,0.06)]"
+                  aria-label="Tambah jumlah"
+                >
+                  <Plus className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+            <div>
+              <p className="mb-2 text-[13px] font-semibold text-ios-secondary">
+                Catatan item (opsional)
+              </p>
+              <Input
+                value={note}
+                onChange={(event) => setNote(event.target.value)}
+                placeholder="Contoh: tidak pedas"
+                maxLength={200}
+                className="bg-ios-fill"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="mt-5 border-t border-ios-separator/70 pt-4">
+          {validationError ? <InlineAlert message={validationError} /> : null}
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <p className="text-[12px] text-ios-secondary">Subtotal item</p>
+              <p className="text-[18px] font-semibold tracking-[-0.02em]">
+                {formatRupiah(lineTotal)}
+              </p>
+            </div>
+            <Button
+              type="button"
+              disabled={Boolean(validationError)}
+              onClick={() =>
+                onConfirm({
+                  variantId,
+                  modifierIds: selectedIds,
+                  quantity,
+                  note,
+                })
+              }
+            >
+              {editing ? "Simpan perubahan" : "Tambah ke keranjang"}
+            </Button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
