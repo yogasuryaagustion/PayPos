@@ -9,6 +9,7 @@ import {
   UtensilsCrossed,
   type LucideIcon,
 } from "lucide-react";
+import { PERMISSIONS, type Permission } from "@/lib/auth/permissions";
 
 export type NavItem = {
   href: string;
@@ -16,6 +17,8 @@ export type NavItem = {
   icon: LucideIcon;
   /** When set, the module is not built yet and the item is shown disabled. */
   phase?: string;
+  /** When set, the item is only shown to users with this permission. */
+  permission?: Permission;
 };
 
 export type NavSection = {
@@ -26,23 +29,65 @@ export type NavSection = {
 export const NAV_SECTIONS: NavSection[] = [
   {
     title: "Utama",
-    items: [{ href: "/dashboard", label: "Dasbor", icon: LayoutDashboard }],
+    items: [
+      {
+        href: "/dashboard",
+        label: "Dasbor",
+        icon: LayoutDashboard,
+        permission: PERMISSIONS.dashboardView,
+      },
+    ],
   },
   {
     title: "Operasional",
     items: [
-      { href: "/kasir", label: "Kasir", icon: ShoppingCart },
-      { href: "/pesanan", label: "Pesanan", icon: ReceiptText },
-      { href: "/menu", label: "Menu", icon: UtensilsCrossed },
-      { href: "/dapur", label: "Dapur", icon: ChefHat },
-      { href: "/inventaris", label: "Inventaris", icon: Boxes },
+      {
+        href: "/kasir",
+        label: "Kasir",
+        icon: ShoppingCart,
+        permission: PERMISSIONS.posUse,
+      },
+      {
+        href: "/pesanan",
+        label: "Pesanan",
+        icon: ReceiptText,
+        permission: PERMISSIONS.ordersView,
+      },
+      {
+        href: "/menu",
+        label: "Menu",
+        icon: UtensilsCrossed,
+        permission: PERMISSIONS.productsView,
+      },
+      {
+        href: "/dapur",
+        label: "Dapur",
+        icon: ChefHat,
+        permission: PERMISSIONS.kitchenView,
+      },
+      {
+        href: "/inventaris",
+        label: "Inventaris",
+        icon: Boxes,
+        permission: PERMISSIONS.inventoryView,
+      },
     ],
   },
   {
     title: "Lainnya",
     items: [
-      { href: "/laporan", label: "Laporan", icon: BarChart3 },
-      { href: "/pengguna", label: "Pengguna", icon: Users },
+      {
+        href: "/laporan",
+        label: "Laporan",
+        icon: BarChart3,
+        permission: PERMISSIONS.reportsView,
+      },
+      {
+        href: "/pengguna",
+        label: "Pengguna",
+        icon: Users,
+        permission: PERMISSIONS.usersManage,
+      },
     ],
   },
 ];

@@ -6,17 +6,27 @@ import { usePathname } from "next/navigation";
 import { Store, X } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { NAV_SECTIONS } from "./nav-items";
+import { useSidebarUi } from "./sidebar-ui";
 
 function NavList({
   activePath,
+  permissions,
   onClose,
 }: {
   activePath: string | null;
+  permissions: readonly string[];
   onClose: () => void;
 }) {
+  const sections = NAV_SECTIONS.map((section) => ({
+    ...section,
+    items: section.items.filter(
+      (item) => !item.permission || permissions.includes(item.permission),
+    ),
+  })).filter((section) => section.items.length > 0);
+
   return (
     <ul className="space-y-0.5">
-      {NAV_SECTIONS.map((section) => (
+      {sections.map((section) => (
         <li key={section.title} className="pb-6 last:pb-0">
           <p className="px-3 pb-2 text-[11px] font-semibold tracking-[0.09em] text-ios-secondary/80 uppercase">
             {section.title}
@@ -70,18 +80,27 @@ function NavList({
   );
 }
 
-function NavListWithPath({ onClose }: { onClose: () => void }) {
-  const pathname = usePathname();
-  return <NavList activePath={pathname} onClose={onClose} />;
-}
-
-export function Sidebar({
-  open,
+function NavListWithPath({
+  permissions,
   onClose,
 }: {
-  open: boolean;
+  permissions: readonly string[];
   onClose: () => void;
 }) {
+  const pathname = usePathname();
+  return (
+    <NavList
+      activePath={pathname}
+      permissions={permissions}
+      onClose={onClose}
+    />
+  );
+}
+
+export function Sidebar({ permissions }: { permissions: readonly string[] }) {
+  const { open, setOpen } = useSidebarUi();
+  const onClose = () => setOpen(false);
+
   const content = (
     <div className="flex h-full flex-col">
       <div className="flex items-center gap-3 px-5 pt-6 pb-6">
@@ -103,8 +122,16 @@ export function Sidebar({
       </div>
 
       <nav className="flex-1 overflow-y-auto px-3 pb-4">
-        <Suspense fallback={<NavList activePath={null} onClose={onClose} />}>
-          <NavListWithPath onClose={onClose} />
+        <Suspense
+          fallback={
+            <NavList
+              activePath={null}
+              permissions={permissions}
+              onClose={onClose}
+            />
+          }
+        >
+          <NavListWithPath permissions={permissions} onClose={onClose} />
         </Suspense>
       </nav>
 

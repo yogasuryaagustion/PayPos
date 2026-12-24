@@ -5,6 +5,7 @@ import {
   CurrentUser,
   CurrentUserSkeleton,
 } from "@/components/layout/current-user";
+import { SidebarFallback, SidebarSlot } from "@/components/layout/sidebar-slot";
 
 async function HeaderDate() {
   await io();
@@ -25,6 +26,11 @@ async function HeaderDate() {
 export default function DashboardLayout({ children }: { children: ReactNode }) {
   return (
     <AppShell
+      sidebarSlot={
+        <Suspense fallback={<SidebarFallback />}>
+          <SidebarSlot />
+        </Suspense>
+      }
       dateSlot={
         <Suspense
           fallback={

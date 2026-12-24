@@ -1,23 +1,45 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { Menu } from "lucide-react";
-import { Sidebar } from "./sidebar";
+import { SidebarUiProvider, useSidebarUi } from "./sidebar-ui";
 
 export function AppShell({
+  sidebarSlot,
   dateSlot,
   userSlot,
   children,
 }: {
+  sidebarSlot: ReactNode;
   dateSlot: ReactNode;
   userSlot: ReactNode;
   children: ReactNode;
 }) {
-  const [open, setOpen] = useState(false);
+  return (
+    <SidebarUiProvider>
+      <ShellFrame sidebarSlot={sidebarSlot} dateSlot={dateSlot} userSlot={userSlot}>
+        {children}
+      </ShellFrame>
+    </SidebarUiProvider>
+  );
+}
+
+function ShellFrame({
+  sidebarSlot,
+  dateSlot,
+  userSlot,
+  children,
+}: {
+  sidebarSlot: ReactNode;
+  dateSlot: ReactNode;
+  userSlot: ReactNode;
+  children: ReactNode;
+}) {
+  const { setOpen } = useSidebarUi();
 
   return (
     <div className="min-h-screen">
-      <Sidebar open={open} onClose={() => setOpen(false)} />
+      {sidebarSlot}
 
       <div className="flex min-h-screen flex-col lg:pl-[320px]">
         <div className="px-4 pt-4 lg:px-5 lg:pt-5">
