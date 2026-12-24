@@ -137,9 +137,14 @@ async function ReportsContent({
     cashSessionId: (row.cash_session_id as string | null) ?? null,
   }));
 
-  const validOrders = orders.filter((order) => order.status !== "cancelled");
+  const validOrders = orders.filter(
+    (order) => order.status !== "cancelled" && order.status !== "refunded",
+  );
   const cancelledOrders = orders.filter(
     (order) => order.status === "cancelled",
+  );
+  const refundedOrders = orders.filter(
+    (order) => order.status === "refunded",
   );
 
   const validOrderIds = validOrders
@@ -173,6 +178,10 @@ async function ReportsContent({
 
   const netSales = validOrders.reduce((sum, order) => sum + order.total, 0);
   const cancelledTotal = cancelledOrders.reduce(
+    (sum, order) => sum + order.total,
+    0,
+  );
+  const refundedTotal = refundedOrders.reduce(
     (sum, order) => sum + order.total,
     0,
   );
@@ -567,6 +576,14 @@ async function ReportsContent({
             <div className="flex justify-between gap-2">
               <dt className="text-ios-secondary">Jumlah pesanan dibatalkan</dt>
               <dd>{cancelledOrders.length}</dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-ios-secondary">Nilai pesanan direfund</dt>
+              <dd>{formatRupiah(refundedTotal)}</dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-ios-secondary">Jumlah pesanan direfund</dt>
+              <dd>{refundedOrders.length}</dd>
             </div>
             <div className="flex justify-between gap-2">
               <dt className="text-ios-secondary">Rata-rata per pesanan</dt>

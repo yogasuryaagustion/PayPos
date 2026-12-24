@@ -74,7 +74,7 @@ async function SessionsContent({
     { sales: number; salesCash: number; salesQris: number; orderCount: number }
   >();
   for (const row of ordersData ?? []) {
-    if (row.status === "cancelled") continue;
+    if (row.status === "cancelled" || row.status === "refunded") continue;
     const sessionId = row.cash_session_id as string;
     const entry = totals.get(sessionId) ?? {
       sales: 0,

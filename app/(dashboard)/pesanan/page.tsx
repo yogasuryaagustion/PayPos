@@ -30,6 +30,7 @@ const STATUS_FILTERS: { value: string; label: string }[] = [
   { value: "preparing", label: "Diproses" },
   { value: "ready", label: "Siap" },
   { value: "completed", label: "Selesai" },
+  { value: "refunded", label: "Refund" },
   { value: "cancelled", label: "Dibatalkan" },
 ];
 

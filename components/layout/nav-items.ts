@@ -2,6 +2,7 @@ import {
   BarChart3,
   Boxes,
   ChefHat,
+  History,
   LayoutDashboard,
   ReceiptText,
   Settings,
@@ -82,6 +83,12 @@ export const NAV_SECTIONS: NavSection[] = [
         label: "Laporan",
         icon: BarChart3,
         permission: PERMISSIONS.reportsView,
+      },
+      {
+        href: "/riwayat-audit",
+        label: "Riwayat audit",
+        icon: History,
+        permission: PERMISSIONS.auditView,
       },
       {
         href: "/pengaturan",

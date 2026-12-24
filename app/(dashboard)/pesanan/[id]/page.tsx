@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardDescription, CardTitle } from "@/components/ui/card";
 import { ConfirmButton } from "@/components/ui/confirm-button";
 import { Flash } from "@/components/ui/flash";
+import { Textarea } from "@/components/ui/input";
 import { PERMISSIONS } from "@/lib/auth/permissions";
 import { requirePermission } from "@/lib/auth/session";
 import { formatRupiah, UUID_RE } from "@/lib/menu/format";
@@ -61,7 +62,22 @@ const NEXT_STATUS_LABEL: Record<OrderStatus, string> = {
   preparing: "Mulai proses",
   ready: "Tandai siap",
   completed: "Selesaikan pesanan",
+  refunded: "Refund pesanan",
   cancelled: "Batalkan pesanan",
+};
+
+const AUDIT_ACTION_LABEL: Record<string, string> = {
+  cancel: "Pembatalan",
+  refund: "Refund",
+};
+
+type AuditLog = {
+  id: string;
+  action: string;
+  amount: number;
+  reason: string;
+  actorName: string;
+  createdAt: string;
 };
 
 async function OrderDetailContent({
@@ -80,22 +96,28 @@ async function OrderDetailContent({
   if (!UUID_RE.test(id)) notFound();
 
   const supabase = await createClient();
-  const [{ data: order }, { data: itemsData }] = await Promise.all([
-    supabase
-      .from("orders")
-      .select(
-        "id, order_number, order_type, table_number, customer_name, notes, status, subtotal, service_amount, tax_amount, total, paid_amount, change_amount, payment_method, created_at, cashier_name",
-      )
-      .eq("id", id)
-      .maybeSingle(),
-    supabase
-      .from("order_items")
-      .select(
-        "id, product_name, variant_name, unit_price, quantity, line_total, note, sort_order, order_item_modifiers(id, group_name, modifier_name, price)",
-      )
-      .eq("order_id", id)
-      .order("sort_order"),
-  ]);
+  const [{ data: order }, { data: itemsData }, { data: auditData }] =
+    await Promise.all([
+      supabase
+        .from("orders")
+        .select(
+          "id, order_number, order_type, table_number, customer_name, notes, status, subtotal, service_amount, tax_amount, total, paid_amount, change_amount, payment_method, created_at, cashier_name",
+        )
+        .eq("id", id)
+        .maybeSingle(),
+      supabase
+        .from("order_items")
+        .select(
+          "id, product_name, variant_name, unit_price, quantity, line_total, note, sort_order, order_item_modifiers(id, group_name, modifier_name, price)",
+        )
+        .eq("order_id", id)
+        .order("sort_order"),
+      supabase
+        .from("order_audit_logs")
+        .select("id, action, amount, reason, actor_name, created_at")
+        .eq("order_id", id)
+        .order("created_at", { ascending: false }),
+    ]);
 
   if (!order) notFound();
 
@@ -117,11 +139,27 @@ async function OrderDetailContent({
     })),
   }));
 
+  const auditLogs: AuditLog[] = (auditData ?? []).map((row) => ({
+    id: row.id as string,
+    action: String(row.action ?? ""),
+    amount: Number(row.amount ?? 0),
+    reason: String(row.reason ?? ""),
+    actorName: String(row.actor_name ?? ""),
+    createdAt: row.created_at as string,
+  }));
+
   const status = order.status as OrderStatus;
   const orderType = order.order_type as OrderType;
   const paymentMethod = order.payment_method === "qris" ? "qris" : "cash";
   const nextStatuses = NEXT_STATUSES[status];
+  const regularNextStatuses = nextStatuses.filter(
+    (next) => next !== "cancelled",
+  );
   const canManage = session.permissions.includes(PERMISSIONS.ordersManage);
+  const canCancel = canManage && nextStatuses.includes("cancelled");
+  const canRefund =
+    session.permissions.includes(PERMISSIONS.ordersRefund) &&
+    status === "completed";
 
   const ok = typeof query.ok === "string" ? query.ok : null;
   const error = typeof query.error === "string" ? query.error : null;
@@ -166,38 +204,104 @@ async function OrderDetailContent({
 
       <Flash ok={ok} error={error} />
 
-      {canManage && nextStatuses.length > 0 ? (
+      {canManage && regularNextStatuses.length > 0 ? (
         <Card>
           <CardTitle>Ubah status</CardTitle>
           <CardDescription>
             Status saat ini: {ORDER_STATUS_LABEL[status]}.
           </CardDescription>
           <div className="mt-4 flex flex-wrap gap-2">
-            {nextStatuses.map((next) => (
+            {regularNextStatuses.map((next) => (
               <form key={next} action={updateOrderStatus}>
                 <input type="hidden" name="orderId" value={order.id} />
                 <input type="hidden" name="status" value={next} />
-                {next === "cancelled" ? (
-                  <ConfirmButton
-                    type="submit"
-                    variant="danger"
-                    className="rounded-full px-5"
-                    confirm="Batalkan pesanan ini? Pesanan yang dibatalkan tidak dihitung dalam penjualan sesi kas."
-                  >
-                    {NEXT_STATUS_LABEL[next]}
-                  </ConfirmButton>
-                ) : (
-                  <Button
-                    type="submit"
-                    variant={next === "completed" ? "primary" : "secondary"}
-                    className="rounded-full px-5"
-                  >
-                    {NEXT_STATUS_LABEL[next]}
-                  </Button>
-                )}
+                <Button
+                  type="submit"
+                  variant={next === "completed" ? "primary" : "secondary"}
+                  className="rounded-full px-5"
+                >
+                  {NEXT_STATUS_LABEL[next]}
+                </Button>
               </form>
             ))}
           </div>
+        </Card>
+      ) : null}
+
+      {canCancel ? (
+        <Card>
+          <CardTitle>Batalkan pesanan</CardTitle>
+          <CardDescription>
+            Pesanan dibatalkan tidak dihitung dalam penjualan. Stok bahan dari
+            resep akan dikembalikan.
+          </CardDescription>
+          <form action={updateOrderStatus} className="mt-4 space-y-3">
+            <input type="hidden" name="orderId" value={order.id} />
+            <input type="hidden" name="status" value="cancelled" />
+            <div className="max-w-xl space-y-1.5">
+              <label
+                htmlFor="cancel-reason"
+                className="block text-[13px] font-medium text-ios-secondary"
+              >
+                Alasan pembatalan
+              </label>
+              <Textarea
+                id="cancel-reason"
+                name="reason"
+                required
+                minLength={3}
+                maxLength={300}
+                placeholder="Contoh: pelanggan membatalkan pesanan"
+              />
+            </div>
+            <ConfirmButton
+              type="submit"
+              variant="danger"
+              className="rounded-full px-5"
+              confirm="Batalkan pesanan ini? Pesanan yang dibatalkan tidak dihitung dalam penjualan dan stok bahan dikembalikan."
+            >
+              Batalkan pesanan
+            </ConfirmButton>
+          </form>
+        </Card>
+      ) : null}
+
+      {canRefund ? (
+        <Card>
+          <CardTitle>Refund pesanan</CardTitle>
+          <CardDescription>
+            Pesanan sudah selesai. Refund mengembalikan dana penuh{" "}
+            {formatRupiah(Number(order.total ?? 0))}, memulihkan stok bahan,
+            dan mencatat alasan di jejak audit.
+          </CardDescription>
+          <form action={updateOrderStatus} className="mt-4 space-y-3">
+            <input type="hidden" name="orderId" value={order.id} />
+            <input type="hidden" name="status" value="refunded" />
+            <div className="max-w-xl space-y-1.5">
+              <label
+                htmlFor="refund-reason"
+                className="block text-[13px] font-medium text-ios-secondary"
+              >
+                Alasan refund
+              </label>
+              <Textarea
+                id="refund-reason"
+                name="reason"
+                required
+                minLength={3}
+                maxLength={300}
+                placeholder="Contoh: pesanan salah, pelanggan komplain"
+              />
+            </div>
+            <ConfirmButton
+              type="submit"
+              variant="danger"
+              className="rounded-full px-5"
+              confirm={`Refund pesanan ini sebesar ${formatRupiah(Number(order.total ?? 0))}? Status pesanan akan menjadi Refund dan stok bahan dikembalikan.`}
+            >
+              Refund pesanan
+            </ConfirmButton>
+          </form>
         </Card>
       ) : null}
 
@@ -308,6 +412,48 @@ async function OrderDetailContent({
               </div>
             ) : null}
           </dl>
+        </Card>
+      ) : null}
+
+      {auditLogs.length > 0 ? (
+        <Card>
+          <CardTitle>Jejak audit</CardTitle>
+          <CardDescription>
+            Catatan pembatalan dan refund untuk pesanan ini.
+          </CardDescription>
+          <ul className="mt-4 divide-y divide-white/55">
+            {auditLogs.map((log) => (
+              <li key={log.id} className="py-3 first:pt-0 last:pb-0">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge
+                      className={
+                        log.action === "refund"
+                          ? "bg-ios-purple/10 text-ios-purple"
+                          : "bg-ios-red/10 text-ios-red"
+                      }
+                    >
+                      {AUDIT_ACTION_LABEL[log.action] ?? log.action}
+                    </Badge>
+                    <span className="text-[13px] font-medium">
+                      {log.actorName || "Sistem"}
+                    </span>
+                    {log.amount > 0 ? (
+                      <span className="text-[13px] font-semibold">
+                        {formatRupiah(log.amount)}
+                      </span>
+                    ) : null}
+                  </div>
+                  <span className="text-[12px] text-ios-secondary">
+                    {formatDateTime(log.createdAt)}
+                  </span>
+                </div>
+                <p className="mt-1.5 text-[13px] text-ios-secondary">
+                  Alasan: {log.reason}
+                </p>
+              </li>
+            ))}
+          </ul>
         </Card>
       ) : null}
     </div>

@@ -6,11 +6,13 @@ export const PERMISSIONS = {
   posUse: "pos.use",
   ordersView: "orders.view",
   ordersManage: "orders.manage",
+  ordersRefund: "orders.refund",
   kitchenView: "kitchen.view",
   inventoryView: "inventory.view",
   inventoryManage: "inventory.manage",
   paymentsManage: "payments.manage",
   reportsView: "reports.view",
+  auditView: "audit.view",
   settingsManage: "settings.manage",
 } as const;
 

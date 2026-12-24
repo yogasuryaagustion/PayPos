@@ -5,7 +5,9 @@ export type StockDirection = "deduct" | "restore";
 
 /**
  * Deducts ingredient usage for a new order, or restores it when the order is
- * cancelled. Usage comes from the product recipes and the order quantities.
+ * cancelled or refunded. Usage comes from the product recipes and the order
+ * quantities. Restoring is skipped if the order already has a restore
+ * movement, so retries do not add stock twice.
  * Best-effort: callers ignore failures so the order itself is not lost.
  */
 export async function applyOrderStock(
@@ -16,14 +18,26 @@ export async function applyOrderStock(
     direction: StockDirection;
     userId: string;
     userName: string;
+    note?: string;
   },
 ) {
-  const { orderId, orderNumber, direction, userId, userName } = input;
+  const { orderId, orderNumber, direction, userId, userName, note } = input;
 
   const { data: itemRows } = await admin
     .from("order_items")
     .select("product_id, quantity")
     .eq("order_id", orderId);
+
+  if (direction === "restore") {
+    const { data: existingRestore } = await admin
+      .from("stock_movements")
+      .select("id")
+      .eq("reference_type", "order")
+      .eq("reference_id", orderId)
+      .eq("movement_type", "in")
+      .limit(1);
+    if (existingRestore && existingRestore.length > 0) return;
+  }
 
   const quantityByProduct = new Map<string, number>();
   for (const row of itemRows ?? []) {
@@ -81,7 +95,7 @@ export async function applyOrderStock(
       note:
         direction === "deduct"
           ? `Pemakaian resep pesanan ${orderNumber}`
-          : `Pembatalan pesanan ${orderNumber}`,
+          : note ?? `Pembatalan pesanan ${orderNumber}`,
       reference_type: "order",
       reference_id: orderId,
       reference_label: orderNumber,

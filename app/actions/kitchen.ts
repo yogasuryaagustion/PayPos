@@ -23,6 +23,7 @@ const KITCHEN_NEXT: Record<OrderStatus, OrderStatus[]> = {
   preparing: ["ready"],
   ready: ["completed"],
   completed: [],
+  refunded: [],
   cancelled: [],
 };
 
@@ -72,7 +73,11 @@ export async function updateKitchenStatus(
   if (!order) return { error: "Pesanan tidak ditemukan." };
 
   const current = order.status as OrderStatus;
-  if (current === "cancelled" || !KITCHEN_NEXT[current].includes(next)) {
+  if (
+    current === "cancelled" ||
+    current === "refunded" ||
+    !KITCHEN_NEXT[current].includes(next)
+  ) {
     return {
       error: "Status pesanan ini sudah berubah. Muat ulang layar dapur.",
     };
@@ -100,6 +105,7 @@ export async function updateKitchenStatus(
     preparing: "Pesanan mulai diproses.",
     ready: "Pesanan siap disajikan.",
     completed: "Pesanan selesai.",
+    refunded: "Pesanan direfund.",
     cancelled: "Pesanan dibatalkan.",
   };
   return { success: messages[next] };

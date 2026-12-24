@@ -3,6 +3,7 @@ export type OrderStatus =
   | "preparing"
   | "ready"
   | "completed"
+  | "refunded"
   | "cancelled";
 
 export type OrderType = "dine_in" | "takeaway";
@@ -23,6 +24,7 @@ export const ORDER_STATUS_LABEL: Record<OrderStatus, string> = {
   preparing: "Diproses",
   ready: "Siap",
   completed: "Selesai",
+  refunded: "Refund",
   cancelled: "Dibatalkan",
 };
 
@@ -31,6 +33,7 @@ export const ORDER_STATUS_BADGE: Record<OrderStatus, string> = {
   preparing: "bg-ios-blue-soft text-ios-blue",
   ready: "bg-ios-teal/20 text-[#1a7ea8]",
   completed: "bg-ios-green/15 text-[#1f8f3f]",
+  refunded: "bg-ios-purple/10 text-ios-purple",
   cancelled: "bg-ios-red/10 text-ios-red",
 };
 
@@ -45,6 +48,7 @@ export const NEXT_STATUSES: Record<OrderStatus, OrderStatus[]> = {
   preparing: ["ready", "cancelled"],
   ready: ["completed", "cancelled"],
   completed: [],
+  refunded: [],
   cancelled: [],
 };
 

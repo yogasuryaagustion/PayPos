@@ -92,7 +92,7 @@ async function DashboardContent({
   ]);
 
   const validTodayOrders = (todayOrders ?? []).filter(
-    (order) => order.status !== "cancelled",
+    (order) => order.status !== "cancelled" && order.status !== "refunded",
   );
   const salesToday = validTodayOrders.reduce(
     (sum, order) => sum + Number(order.total ?? 0),
@@ -147,14 +147,14 @@ async function DashboardContent({
         <StatCard
           label="Penjualan hari ini"
           value={formatRupiah(salesToday)}
-          note="Tidak termasuk pesanan dibatalkan"
+          note="Tidak termasuk pesanan dibatalkan/refund"
           icon={Wallet}
           tone="blue"
         />
         <StatCard
           label="Pesanan hari ini"
           value={String(ordersToday)}
-          note="Tidak termasuk pesanan dibatalkan"
+          note="Tidak termasuk pesanan dibatalkan/refund"
           icon={ShoppingCart}
           tone="green"
         />

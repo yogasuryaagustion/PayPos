@@ -12,6 +12,8 @@ Dibangun dengan Next.js 16 (App Router), Supabase (Postgres + Auth + Realtime), 
 5. **Inventaris & pembayaran** — bahan baku, resep produk, pergerakan stok otomatis dari pesanan, pembayaran tunai dan QRIS.
 6. **Analitik & produksi** — laporan penjualan dan keuangan dengan filter tanggal, rekonsiliasi sesi kas, header keamanan, indeks performa, halaman error, dan panduan deploy.
 7. **Pengaturan toko** — nama toko, pajak, biaya layanan, dan teks struk (izin `settings.manage`).
+8. **Refund & audit** — refund pesanan selesai dengan alasan dan izin `orders.refund`, pembatalan beralasan, pemulihan stok, dan jejak audit.
+9. **Riwayat audit** — halaman semua pembatalan dan refund dengan filter tanggal dan pencarian nomor pesanan, dipaginasi 100 catatan per halaman dengan filter tetap terbawa (izin `audit.view`).
 
 ## Persyaratan
 
@@ -28,7 +30,7 @@ Dibangun dengan Next.js 16 (App Router), Supabase (Postgres + Auth + Realtime), 
 
 2. Salin `.env.example` menjadi `.env.local`, lalu isi nilai Supabase dan akun admin awal.
 
-3. Terapkan semua migrasi di `supabase/migrations/` secara berurutan (`0001` sampai `0008`) ke database Supabase.
+3. Terapkan semua migrasi di `supabase/migrations/` secara berurutan (`0001` sampai `0010`) ke database Supabase.
 
 4. Buat akun administrator pertama:
 
@@ -62,6 +64,8 @@ Dibangun dengan Next.js 16 (App Router), Supabase (Postgres + Auth + Realtime), 
 - **Manajer**: semua izin kecuali `users.manage` dan `settings.manage`.
 - **Kasir**: dasbor, lihat menu, kasir, pesanan, pembayaran.
 - **Dapur**: dasbor, lihat menu, lihat pesanan, layar dapur.
+- Refund pesanan selesai hanya untuk peran dengan izin `orders.refund` (admin dan manajer).
+- Riwayat audit hanya untuk peran dengan izin `audit.view` (admin dan manajer).
 
 Halaman dilindungi di server (`requirePermission`), dan setiap server action memeriksa izin sebelum menulis data dengan service-role client. Tabel publik memakai RLS untuk baca; tulis hanya lewat server action.
 

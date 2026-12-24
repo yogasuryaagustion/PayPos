@@ -547,9 +547,6 @@ export async function updateOrderStatus(formData: FormData) {
   const session = await getSession();
   const orderId = String(formData.get("orderId") ?? "");
   const path = UUID_RE.test(orderId) ? `/pesanan/${orderId}` : "/pesanan";
-  if (!session?.permissions.includes(PERMISSIONS.ordersManage)) {
-    redirect(`${path}?error=${encodeURIComponent(NO_ORDER_ACCESS)}`);
-  }
   if (!UUID_RE.test(orderId)) {
     redirect(`/pesanan?error=${encodeURIComponent("Pesanan tidak valid.")}`);
   }
@@ -559,10 +556,35 @@ export async function updateOrderStatus(formData: FormData) {
     redirect(`${path}?error=${encodeURIComponent("Status tidak valid.")}`);
   }
 
+  const isRefund = next === "refunded";
+  const isCancel = next === "cancelled";
+  const requiredPermission = isRefund
+    ? PERMISSIONS.ordersRefund
+    : PERMISSIONS.ordersManage;
+
+  if (!session?.permissions.includes(requiredPermission)) {
+    redirect(
+      `${path}?error=${encodeURIComponent(
+        isRefund
+          ? "Anda tidak punya akses untuk merefund pesanan."
+          : NO_ORDER_ACCESS,
+      )}`,
+    );
+  }
+
+  const reason = String(formData.get("reason") ?? "").trim();
+  if (isRefund || isCancel) {
+    if (reason.length < 3 || reason.length > 300) {
+      redirect(
+        `${path}?error=${encodeURIComponent("Alasan wajib diisi (3–300 karakter).")}`,
+      );
+    }
+  }
+
   const admin = createAdminClient();
   const { data: order } = await admin
     .from("orders")
-    .select("id, status, order_number")
+    .select("id, status, order_number, total")
     .eq("id", orderId)
     .maybeSingle();
 
@@ -571,27 +593,131 @@ export async function updateOrderStatus(formData: FormData) {
   }
 
   const current = order.status as OrderStatus;
+  const orderNumber = (order.order_number as string) || orderId;
+  const actorName =
+    session.profile.full_name || session.profile.email || "Pengguna";
+
+  if (isRefund) {
+    if (current !== "completed") {
+      redirect(
+        `${path}?error=${encodeURIComponent("Hanya pesanan yang sudah selesai yang dapat direfund.")}`,
+      );
+    }
+
+    const refundAmount = Number(order.total ?? 0);
+    const now = new Date().toISOString();
+    const { data: updated, error } = await admin
+      .from("orders")
+      .update({
+        status: "refunded",
+        refund_amount: refundAmount,
+        refund_reason: reason,
+        refunded_at: now,
+        refunded_by: session.user.id,
+        refunded_by_name: actorName,
+      })
+      .eq("id", orderId)
+      .eq("status", current)
+      .select("id")
+      .maybeSingle();
+
+    if (error || !updated) {
+      redirect(
+        `${path}?error=${encodeURIComponent("Gagal memproses refund. Muat ulang halaman lalu coba lagi.")}`,
+      );
+    }
+
+    const { error: auditError } = await admin.from("order_audit_logs").insert({
+      order_id: orderId,
+      order_number: orderNumber,
+      action: "refund",
+      previous_status: current,
+      new_status: "refunded",
+      amount: refundAmount,
+      reason,
+      actor_id: session.user.id,
+      actor_name: actorName,
+    });
+    if (auditError) {
+      redirect(
+        `${path}?error=${encodeURIComponent("Refund tersimpan, tetapi jejak audit gagal dicatat.")}`,
+      );
+    }
+
+    await applyOrderStock(admin, {
+      orderId,
+      orderNumber,
+      direction: "restore",
+      userId: session.user.id,
+      userName: actorName,
+      note: `Refund pesanan ${orderNumber}`,
+    });
+
+    revalidatePath("/inventaris");
+    revalidatePath("/pesanan");
+    revalidatePath(path);
+    revalidatePath("/kasir/sesi");
+    revalidatePath("/kasir/struk", "layout");
+    revalidatePath("/laporan");
+    revalidatePath("/dashboard");
+    redirect(
+      `${path}?ok=${encodeURIComponent(`Pesanan ${orderNumber} berhasil direfund dan stok bahan dikembalikan.`)}`,
+    );
+  }
+
   if (!NEXT_STATUSES[current].includes(next)) {
     redirect(
       `${path}?error=${encodeURIComponent("Status pesanan ini tidak bisa diubah ke status tersebut.")}`,
     );
   }
 
+  const now = new Date().toISOString();
   const update: Record<string, unknown> = { status: next };
-  if (next === "cancelled") update.cancelled_at = new Date().toISOString();
-
-  const { error } = await admin.from("orders").update(update).eq("id", orderId);
-  if (error) {
-    redirect(`${path}?error=${encodeURIComponent("Gagal mengubah status pesanan.")}`);
+  if (isCancel) {
+    update.cancelled_at = now;
+    update.cancel_reason = reason;
+    update.cancelled_by = session.user.id;
+    update.cancelled_by_name = actorName;
   }
 
-  if (next === "cancelled") {
+  const { data: updated, error } = await admin
+    .from("orders")
+    .update(update)
+    .eq("id", orderId)
+    .eq("status", current)
+    .select("id")
+    .maybeSingle();
+  if (error || !updated) {
+    redirect(
+      `${path}?error=${encodeURIComponent("Gagal mengubah status pesanan. Coba lagi.")}`,
+    );
+  }
+
+  if (isCancel) {
+    const { error: auditError } = await admin.from("order_audit_logs").insert({
+      order_id: orderId,
+      order_number: orderNumber,
+      action: "cancel",
+      previous_status: current,
+      new_status: "cancelled",
+      amount: 0,
+      reason,
+      actor_id: session.user.id,
+      actor_name: actorName,
+    });
+    if (auditError) {
+      redirect(
+        `${path}?error=${encodeURIComponent("Pembatalan tersimpan, tetapi jejak audit gagal dicatat.")}`,
+      );
+    }
+
     await applyOrderStock(admin, {
       orderId,
-      orderNumber: (order.order_number as string) || orderId,
+      orderNumber,
       direction: "restore",
-      userId: session?.user.id ?? "",
-      userName: session?.profile.full_name || session?.profile.email || "Kasir",
+      userId: session.user.id,
+      userName: actorName,
+      note: `Pembatalan pesanan ${orderNumber}`,
     });
     revalidatePath("/inventaris");
   }
@@ -599,8 +725,9 @@ export async function updateOrderStatus(formData: FormData) {
   revalidatePath("/pesanan");
   revalidatePath(path);
   revalidatePath("/kasir/sesi");
+  revalidatePath("/laporan");
   revalidatePath("/dashboard");
   redirect(
-    `${path}?ok=${encodeURIComponent(`Status pesanan menjadi ${next === "cancelled" ? "dibatalkan" : "diperbarui"}.`)}`,
+    `${path}?ok=${encodeURIComponent(`Status pesanan menjadi ${isCancel ? "dibatalkan" : "diperbarui"}.`)}`,
   );
 }
