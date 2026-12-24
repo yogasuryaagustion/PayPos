@@ -84,7 +84,7 @@ async function OrderDetailContent({
     supabase
       .from("orders")
       .select(
-        "id, order_number, order_type, table_number, customer_name, notes, status, subtotal, total, paid_amount, change_amount, payment_method, created_at, cashier_name",
+        "id, order_number, order_type, table_number, customer_name, notes, status, subtotal, service_amount, tax_amount, total, paid_amount, change_amount, payment_method, created_at, cashier_name",
       )
       .eq("id", id)
       .maybeSingle(),
@@ -251,6 +251,18 @@ async function OrderDetailContent({
             <dt className="text-ios-secondary">Subtotal</dt>
             <dd>{formatRupiah(Number(order.subtotal ?? 0))}</dd>
           </div>
+          {Number(order.service_amount ?? 0) > 0 ? (
+            <div className="flex justify-between">
+              <dt className="text-ios-secondary">Biaya layanan</dt>
+              <dd>{formatRupiah(Number(order.service_amount ?? 0))}</dd>
+            </div>
+          ) : null}
+          {Number(order.tax_amount ?? 0) > 0 ? (
+            <div className="flex justify-between">
+              <dt className="text-ios-secondary">Pajak</dt>
+              <dd>{formatRupiah(Number(order.tax_amount ?? 0))}</dd>
+            </div>
+          ) : null}
           <div className="flex justify-between text-[18px] font-bold">
             <dt>Total</dt>
             <dd>{formatRupiah(Number(order.total ?? 0))}</dd>

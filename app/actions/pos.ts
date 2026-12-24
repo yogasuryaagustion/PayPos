@@ -7,11 +7,13 @@ import { PERMISSIONS } from "@/lib/auth/permissions";
 import { getSession } from "@/lib/auth/session";
 import { applyOrderStock } from "@/lib/inventory/stock";
 import { UUID_RE } from "@/lib/menu/format";
+import { computeOrderCharges } from "@/lib/pos/charges";
 import {
   isOrderStatus,
   NEXT_STATUSES,
   type OrderStatus,
 } from "@/lib/pos/order";
+import { getStoreSettings } from "@/lib/settings/store";
 import { createAdminClient } from "@/lib/supabase/admin";
 
 export type FormState = { error?: string; success?: string };
@@ -255,6 +257,7 @@ export async function createOrder(
     { data: groupsData },
     { data: modifiersData },
     { data: categoriesData },
+    storeSettings,
   ] = await Promise.all([
     admin
       .from("products")
@@ -275,6 +278,7 @@ export async function createOrder(
       .from("modifiers")
       .select("id, group_id, name, price, is_active"),
     admin.from("categories").select("id, name"),
+    getStoreSettings(admin),
   ]);
 
   const products = new Map(
@@ -429,7 +433,11 @@ export async function createOrder(
   }
 
   const subtotal = pricedItems.reduce((sum, item) => sum + item.lineTotal, 0);
-  const total = subtotal;
+  const charges = computeOrderCharges(subtotal, {
+    taxRate: storeSettings.taxRate,
+    serviceRate: storeSettings.serviceRate,
+  });
+  const total = charges.total;
   const paymentMethod = data.paymentMethod;
 
   if (paymentMethod === "cash" && data.paidAmount < total) {
@@ -490,6 +498,8 @@ export async function createOrder(
     notes: cleanText(data.notes, 300) || null,
     status: "pending",
     subtotal,
+    service_amount: charges.serviceAmount,
+    tax_amount: charges.taxAmount,
     total,
     payment_method: paymentMethod,
     paid_amount: paidAmount,

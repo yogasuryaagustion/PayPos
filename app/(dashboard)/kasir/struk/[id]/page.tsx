@@ -15,6 +15,7 @@ import {
   type OrderStatus,
   type OrderType,
 } from "@/lib/pos/order";
+import { getStoreSettings } from "@/lib/settings/store";
 import { createClient } from "@/lib/supabase/server";
 
 export const metadata: Metadata = {
@@ -67,22 +68,24 @@ async function ReceiptContent({
   if (!UUID_RE.test(id)) notFound();
 
   const supabase = await createClient();
-  const [{ data: order }, { data: itemsData }] = await Promise.all([
-    supabase
-      .from("orders")
-      .select(
-        "id, order_number, order_type, table_number, customer_name, notes, status, subtotal, total, paid_amount, change_amount, created_at, cashier_name, payment_method",
-      )
-      .eq("id", id)
-      .maybeSingle(),
-    supabase
-      .from("order_items")
-      .select(
-        "id, product_name, variant_name, unit_price, quantity, line_total, note, sort_order, order_item_modifiers(id, group_name, modifier_name, price)",
-      )
-      .eq("order_id", id)
-      .order("sort_order"),
-  ]);
+  const [{ data: order }, { data: itemsData }, storeSettings] =
+    await Promise.all([
+      supabase
+        .from("orders")
+        .select(
+          "id, order_number, order_type, table_number, customer_name, notes, status, subtotal, service_amount, tax_amount, total, paid_amount, change_amount, created_at, cashier_name, payment_method",
+        )
+        .eq("id", id)
+        .maybeSingle(),
+      supabase
+        .from("order_items")
+        .select(
+          "id, product_name, variant_name, unit_price, quantity, line_total, note, sort_order, order_item_modifiers(id, group_name, modifier_name, price)",
+        )
+        .eq("order_id", id)
+        .order("sort_order"),
+      getStoreSettings(supabase),
+    ]);
 
   if (!order) notFound();
 
@@ -153,7 +156,9 @@ async function ReceiptContent({
 
       <div className="receipt-print mx-auto w-full max-w-[360px] rounded-[22px] bg-white p-5 font-mono text-[13px] leading-relaxed text-ios-label shadow-ios print:max-w-none print:rounded-none print:p-0 print:shadow-none">
         <div className="text-center">
-          <p className="text-[18px] font-bold tracking-[0.08em]">PAYPOS</p>
+          <p className="text-[18px] font-bold tracking-[0.08em]">
+            {storeSettings.storeName}
+          </p>
           <p className="text-[12px]">Struk pembayaran</p>
         </div>
 
@@ -237,6 +242,18 @@ async function ReceiptContent({
             <span>Subtotal</span>
             <span>{formatRupiah(Number(order.subtotal ?? 0))}</span>
           </div>
+          {Number(order.service_amount ?? 0) > 0 ? (
+            <div className="flex justify-between gap-2">
+              <span>Biaya layanan</span>
+              <span>{formatRupiah(Number(order.service_amount ?? 0))}</span>
+            </div>
+          ) : null}
+          {Number(order.tax_amount ?? 0) > 0 ? (
+            <div className="flex justify-between gap-2">
+              <span>Pajak</span>
+              <span>{formatRupiah(Number(order.tax_amount ?? 0))}</span>
+            </div>
+          ) : null}
           <div className="flex justify-between gap-2 text-[15px] font-bold">
             <span>TOTAL</span>
             <span>{formatRupiah(Number(order.total ?? 0))}</span>
@@ -271,7 +288,11 @@ async function ReceiptContent({
 
         <div className="text-center text-[12px]">
           <p>Status: {ORDER_STATUS_LABEL[status]}</p>
-          <p className="mt-2">Terima kasih telah berkunjung.</p>
+          {storeSettings.receiptText ? (
+            <p className="mt-2 whitespace-pre-line">
+              {storeSettings.receiptText}
+            </p>
+          ) : null}
         </div>
       </div>
     </div>

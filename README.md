@@ -11,6 +11,7 @@ Dibangun dengan Next.js 16 (App Router), Supabase (Postgres + Auth + Realtime), 
 4. **Dapur** — layar pesanan realtime, status persiapan, pemisahan makanan/minuman.
 5. **Inventaris & pembayaran** — bahan baku, resep produk, pergerakan stok otomatis dari pesanan, pembayaran tunai dan QRIS.
 6. **Analitik & produksi** — laporan penjualan dan keuangan dengan filter tanggal, rekonsiliasi sesi kas, header keamanan, indeks performa, halaman error, dan panduan deploy.
+7. **Pengaturan toko** — nama toko, pajak, biaya layanan, dan teks struk (izin `settings.manage`).
 
 ## Persyaratan
 
@@ -27,7 +28,7 @@ Dibangun dengan Next.js 16 (App Router), Supabase (Postgres + Auth + Realtime), 
 
 2. Salin `.env.example` menjadi `.env.local`, lalu isi nilai Supabase dan akun admin awal.
 
-3. Terapkan semua migrasi di `supabase/migrations/` secara berurutan (`0001` sampai `0007`) ke database Supabase.
+3. Terapkan semua migrasi di `supabase/migrations/` secara berurutan (`0001` sampai `0008`) ke database Supabase.
 
 4. Buat akun administrator pertama:
 

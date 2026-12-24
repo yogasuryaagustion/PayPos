@@ -8,6 +8,7 @@ import { Flash } from "@/components/ui/flash";
 import { PERMISSIONS } from "@/lib/auth/permissions";
 import { requirePermission } from "@/lib/auth/session";
 import { formatDateTime } from "@/lib/pos/order";
+import { getStoreSettings } from "@/lib/settings/store";
 import type {
   PosCategory,
   PosModifierGroup,
@@ -47,6 +48,7 @@ async function KasirContent({
     { data: groupsData },
     { data: modifiersData },
     { data: linksData },
+    storeSettings,
   ] = await Promise.all([
     supabase
       .from("cash_sessions")
@@ -84,6 +86,7 @@ async function KasirContent({
       .order("sort_order")
       .order("name"),
     supabase.from("product_modifier_groups").select("product_id, group_id"),
+    getStoreSettings(supabase),
   ]);
 
   const categories: PosCategory[] = (categoriesData ?? []).map((row) => ({
@@ -207,7 +210,14 @@ async function KasirContent({
               {session.profile.full_name || session.profile.email || "Kasir"}
             </span>
           </div>
-          <PosClient products={products} categories={categories} />
+          <PosClient
+            products={products}
+            categories={categories}
+            charges={{
+              taxRate: storeSettings.taxRate,
+              serviceRate: storeSettings.serviceRate,
+            }}
+          />
         </>
       ) : (
         <div className="space-y-4">

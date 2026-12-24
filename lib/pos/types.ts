@@ -22,3 +22,5 @@ export type PosProduct = {
 };
 
 export type PosCategory = { id: string; name: string };
+
+export type PosCharges = { taxRate: number; serviceRate: number };

@@ -4,6 +4,7 @@ import {
   ChefHat,
   LayoutDashboard,
   ReceiptText,
+  Settings,
   ShoppingCart,
   Users,
   UtensilsCrossed,
@@ -81,6 +82,12 @@ export const NAV_SECTIONS: NavSection[] = [
         label: "Laporan",
         icon: BarChart3,
         permission: PERMISSIONS.reportsView,
+      },
+      {
+        href: "/pengaturan",
+        label: "Pengaturan",
+        icon: Settings,
+        permission: PERMISSIONS.settingsManage,
       },
       {
         href: "/pengguna",

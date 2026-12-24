@@ -18,9 +18,11 @@ import { Button } from "@/components/ui/button";
 import { InlineAlert } from "@/components/ui/flash";
 import { Input } from "@/components/ui/input";
 import { formatRupiah } from "@/lib/menu/format";
+import { computeOrderCharges, formatRate } from "@/lib/pos/charges";
 import type { OrderType, PaymentMethod } from "@/lib/pos/order";
 import type {
   PosCategory,
+  PosCharges,
   PosModifierGroup,
   PosProduct,
 } from "@/lib/pos/types";
@@ -90,9 +92,11 @@ function paymentSuggestions(total: number) {
 export function PosClient({
   products,
   categories,
+  charges,
 }: {
   products: PosProduct[];
   categories: PosCategory[];
+  charges: PosCharges;
 }) {
   const [cart, setCart] = useState<CartLine[]>([]);
   const [orderType, setOrderType] = useState<OrderType>("dine_in");
@@ -119,10 +123,12 @@ export function PosClient({
     });
   }, [products, query, categoryId]);
 
-  const total = cart.reduce(
+  const subtotal = cart.reduce(
     (sum, line) => sum + lineUnitPrice(line) * line.quantity,
     0,
   );
+  const totals = computeOrderCharges(subtotal, charges);
+  const total = totals.total;
   const paid = paidInput ? Number(paidInput.replace(/[^0-9]/g, "") || 0) : 0;
   const change = paid - total;
   const itemCount = cart.reduce((sum, line) => sum + line.quantity, 0);
@@ -497,6 +503,26 @@ export function PosClient({
         )}
 
         <div className="space-y-2 border-t border-white/55 pt-3 text-[14px]">
+          <div className="flex items-center justify-between text-[13px]">
+            <span className="text-ios-secondary">Subtotal</span>
+            <span>{formatRupiah(totals.subtotal)}</span>
+          </div>
+          {charges.serviceRate > 0 || totals.serviceAmount > 0 ? (
+            <div className="flex items-center justify-between text-[13px]">
+              <span className="text-ios-secondary">
+                Biaya layanan ({formatRate(charges.serviceRate)}%)
+              </span>
+              <span>{formatRupiah(totals.serviceAmount)}</span>
+            </div>
+          ) : null}
+          {charges.taxRate > 0 || totals.taxAmount > 0 ? (
+            <div className="flex items-center justify-between text-[13px]">
+              <span className="text-ios-secondary">
+                Pajak ({formatRate(charges.taxRate)}%)
+              </span>
+              <span>{formatRupiah(totals.taxAmount)}</span>
+            </div>
+          ) : null}
           <div className="flex items-center justify-between">
             <span className="text-ios-secondary">Total</span>
             <span className="text-[24px] font-bold tracking-[-0.03em]">
