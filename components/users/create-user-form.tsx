@@ -98,6 +98,10 @@ export function CreateUserForm({
         </Field>
       </div>
 
+      <p className="mt-3 text-[12px] leading-relaxed text-ios-secondary">
+        Pengguna wajib mengganti kata sandi sementara ini saat pertama masuk.
+      </p>
+
       <div className="mt-5 flex justify-end">
         <Button type="submit" disabled={pending}>
           {pending ? (

@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/input";
 import { toggleUserActive, setUserRole } from "@/app/actions/users";
 import { ROLE_BADGE, roleLabel } from "@/lib/auth/permissions";
+import { ResetPasswordDialog } from "./reset-password-dialog";
 
 export type UserRowData = {
   id: string;
@@ -11,6 +12,7 @@ export type UserRowData = {
   isActive: boolean;
   roleId: string | null;
   isSelf: boolean;
+  mustChangePassword: boolean;
 };
 
 export function UserRow({
@@ -54,6 +56,11 @@ export function UserRow({
             >
               {user.isActive ? "Aktif" : "Nonaktif"}
             </Badge>
+            {user.mustChangePassword ? (
+              <Badge className="bg-ios-orange/15 text-[#b25e00]">
+                Wajib ganti sandi
+              </Badge>
+            ) : null}
           </p>
           <p className="truncate text-[13px] text-ios-secondary">{user.email}</p>
         </div>
@@ -92,6 +99,15 @@ export function UserRow({
             Simpan
           </Button>
         </form>
+
+        {!user.isSelf ? (
+          <ResetPasswordDialog
+            userId={user.id}
+            userName={user.name}
+            email={user.email}
+            isActive={user.isActive}
+          />
+        ) : null}
 
         <form action={toggleUserActive}>
           <input type="hidden" name="userId" value={user.id} />

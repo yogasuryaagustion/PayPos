@@ -1,5 +1,7 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
+import Link from "next/link";
+import { ClipboardCheck, ShoppingBasket } from "lucide-react";
 import {
   deleteRecipeItem,
   updateInventoryItem,
@@ -50,6 +52,7 @@ type InventoryItem = {
   unit: string;
   stock: number;
   minStock: number;
+  unitCost: number;
   isActive: boolean;
 };
 
@@ -100,7 +103,7 @@ async function InventoryContent({
   ] = await Promise.all([
     supabase
       .from("inventory_items")
-      .select("id, name, unit, stock, min_stock, is_active")
+      .select("id, name, unit, stock, min_stock, unit_cost, is_active")
       .order("name"),
     supabase
       .from("product_recipe_items")
@@ -122,6 +125,7 @@ async function InventoryContent({
     unit: row.unit as string,
     stock: Number(row.stock ?? 0),
     minStock: Number(row.min_stock ?? 0),
+    unitCost: Number(row.unit_cost ?? 0),
     isActive: Boolean(row.is_active),
   }));
   const itemById = new Map(items.map((item) => [item.id, item]));
@@ -181,15 +185,33 @@ async function InventoryContent({
 
   return (
     <div className="space-y-6">
-      <header>
-        <h1 className="text-[34px] leading-tight font-bold tracking-[-0.035em]">
-          Inventaris
-        </h1>
-        <p className="mt-1.5 text-[15px] text-ios-secondary">
-          {canManage
-            ? "Kelola bahan baku, resep produk, dan pergerakan stok."
-            : "Lihat bahan baku, resep produk, dan pergerakan stok."}
-        </p>
+      <header className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-[34px] leading-tight font-bold tracking-[-0.035em]">
+            Inventaris
+          </h1>
+          <p className="mt-1.5 text-[15px] text-ios-secondary">
+            {canManage
+              ? "Kelola bahan baku, resep produk, HPP, dan pergerakan stok."
+              : "Lihat bahan baku, resep produk, HPP, dan pergerakan stok."}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href="/inventaris/belanja"
+            className="inline-flex h-11 items-center gap-2 rounded-full border border-white/85 bg-white/55 px-5 text-[14px] font-semibold text-ios-label shadow-[0_8px_18px_-12px_rgba(60,80,150,0.45)] transition hover:bg-white/80"
+          >
+            <ShoppingBasket className="h-4 w-4" />
+            Belanja stok
+          </Link>
+          <Link
+            href="/inventaris/opname"
+            className="inline-flex h-11 items-center gap-2 rounded-full border border-white/85 bg-white/55 px-5 text-[14px] font-semibold text-ios-label shadow-[0_8px_18px_-12px_rgba(60,80,150,0.45)] transition hover:bg-white/80"
+          >
+            <ClipboardCheck className="h-4 w-4" />
+            Stok opname
+          </Link>
+        </div>
       </header>
 
       <Flash ok={ok} error={error} />
@@ -262,6 +284,10 @@ async function InventoryContent({
                       {formatQuantity(item.stock)} {item.unit}
                     </span>{" "}
                     · min {formatQuantity(item.minStock)} {item.unit}
+                    {" · "}
+                    {item.unitCost > 0
+                      ? `HPP Rp ${item.unitCost.toLocaleString("id-ID")}/${item.unit}`
+                      : "HPP belum diisi"}
                   </p>
                 </div>
                 {canManage ? (
@@ -288,7 +314,7 @@ async function InventoryContent({
                   </summary>
                   <form
                     action={updateInventoryItem}
-                    className="mt-3 grid gap-2 sm:grid-cols-[1fr_90px_90px_auto]"
+                    className="mt-3 grid gap-2 sm:grid-cols-[1fr_80px_80px_110px_auto]"
                   >
                     <input type="hidden" name="id" value={item.id} />
                     <Input
@@ -312,6 +338,14 @@ async function InventoryContent({
                       defaultValue={String(item.minStock)}
                       aria-label={`Stok minimum ${item.name}`}
                       inputMode="decimal"
+                      required
+                      className="h-9 text-[13px]"
+                    />
+                    <Input
+                      name="unitCost"
+                      defaultValue={String(item.unitCost)}
+                      aria-label={`Harga per satuan ${item.name}`}
+                      inputMode="numeric"
                       required
                       className="h-9 text-[13px]"
                     />

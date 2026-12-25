@@ -11,6 +11,8 @@ export const PERMISSIONS = {
   inventoryView: "inventory.view",
   inventoryManage: "inventory.manage",
   paymentsManage: "payments.manage",
+  discountsManage: "discounts.manage",
+  discountsApprove: "discounts.approve",
   reportsView: "reports.view",
   auditView: "audit.view",
   settingsManage: "settings.manage",

@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState, useTransition } from "react";
+import Image from "next/image";
 import {
   Check,
   LoaderCircle,
@@ -12,12 +13,17 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { previewVoucher } from "@/app/actions/discounts";
 import { createOrder } from "@/app/actions/pos";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { InlineAlert } from "@/components/ui/flash";
 import { Input } from "@/components/ui/input";
 import { formatRupiah } from "@/lib/menu/format";
+import {
+  computeVoucherDiscount,
+  type DiscountType,
+} from "@/lib/discounts/calc";
 import { computeOrderCharges, formatRate } from "@/lib/pos/charges";
 import type { OrderType, PaymentMethod } from "@/lib/pos/order";
 import type {
@@ -89,14 +95,48 @@ function paymentSuggestions(total: number) {
   return Array.from(new Set(candidates)).slice(0, 3);
 }
 
+type AppliedVoucher = {
+  code: string;
+  name: string;
+  discountType: DiscountType;
+  discountValue: number;
+  minPurchase: number;
+  maxDiscount: number | null;
+};
+
+function QrisCode({
+  src,
+  size,
+  className,
+}: {
+  src: string;
+  size: number;
+  className?: string;
+}) {
+  return (
+    <Image
+      src={src}
+      alt="Kode QRIS toko"
+      width={size}
+      height={size}
+      unoptimized
+      className={cn("h-auto rounded-xl bg-white object-contain", className)}
+    />
+  );
+}
+
 export function PosClient({
   products,
   categories,
   charges,
+  canApproveDiscounts,
+  qrisImage,
 }: {
   products: PosProduct[];
   categories: PosCategory[];
   charges: PosCharges;
+  canApproveDiscounts: boolean;
+  qrisImage: string | null;
 }) {
   const [cart, setCart] = useState<CartLine[]>([]);
   const [orderType, setOrderType] = useState<OrderType>("dine_in");
@@ -104,7 +144,17 @@ export function PosClient({
   const [customerName, setCustomerName] = useState("");
   const [notes, setNotes] = useState("");
   const [paidInput, setPaidInput] = useState("");
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("cash");
+  const [paymentMethod, setPaymentMethod] = useState<"cash" | "qris" | "split">(
+    "cash",
+  );
+  const [splitCashInput, setSplitCashInput] = useState("");
+  const [splitQrisInput, setSplitQrisInput] = useState("");
+  const [voucherInput, setVoucherInput] = useState("");
+  const [voucher, setVoucher] = useState<AppliedVoucher | null>(null);
+  const [voucherError, setVoucherError] = useState<string | null>(null);
+  const [voucherPending, setVoucherPending] = useState(false);
+  const [manualDiscountInput, setManualDiscountInput] = useState("");
+  const [discountReason, setDiscountReason] = useState("");
   const [qrisDialog, setQrisDialog] = useState(false);
   const [query, setQuery] = useState("");
   const [categoryId, setCategoryId] = useState("all");
@@ -127,11 +177,58 @@ export function PosClient({
     (sum, line) => sum + lineUnitPrice(line) * line.quantity,
     0,
   );
-  const totals = computeOrderCharges(subtotal, charges);
+  const voucherDiscount = voucher
+    ? computeVoucherDiscount(subtotal, {
+        discount_type: voucher.discountType,
+        discount_value: voucher.discountValue,
+        min_purchase: voucher.minPurchase,
+        max_discount: voucher.maxDiscount,
+      })
+    : 0;
+  const manualDigits = manualDiscountInput.replace(/[^0-9]/g, "");
+  const manualDiscountRaw = !voucher && canApproveDiscounts
+    ? manualDigits
+      ? Number(manualDigits)
+      : 0
+    : 0;
+  const manualDiscount = voucher
+    ? 0
+    : Math.min(subtotal, Math.max(0, manualDiscountRaw));
+  const discountAmount = voucher ? voucherDiscount : manualDiscount;
+  const totals = computeOrderCharges(subtotal, charges, discountAmount);
   const total = totals.total;
   const paid = paidInput ? Number(paidInput.replace(/[^0-9]/g, "") || 0) : 0;
   const change = paid - total;
   const itemCount = cart.reduce((sum, line) => sum + line.quantity, 0);
+
+  const splitCash = splitCashInput
+    ? Number(splitCashInput.replace(/[^0-9]/g, "") || 0)
+    : 0;
+  const splitQris = splitQrisInput
+    ? Number(splitQrisInput.replace(/[^0-9]/g, "") || 0)
+    : 0;
+  const splitQrisApplied = Math.min(splitQris, total);
+  const splitRemainingForCash = Math.max(0, total - splitQrisApplied);
+  const splitCashApplied = Math.min(splitCash, splitRemainingForCash);
+  const splitChange = Math.max(0, splitCash - splitCashApplied);
+  const splitPaid = Math.min(total, splitQrisApplied + splitCashApplied);
+  const splitRemaining = Math.max(0, total - splitPaid);
+  const splitError =
+    splitQris > total
+      ? "Nominal QRIS melebihi total tagihan."
+      : splitCash > 0 && splitQris > 0 && splitRemainingForCash === 0
+        ? "Total sudah tertutup QRIS. Kosongkan nominal tunai."
+        : total > 0 && splitPaid <= 0
+          ? "Masukkan nominal tunai atau QRIS."
+          : null;
+  const splitHasPayment = splitCash > 0 || splitQris > 0;
+
+  const voucherInsufficient = Boolean(voucher && voucherDiscount <= 0);
+  const manualDiscountInvalid = !voucher && manualDiscountRaw > subtotal;
+  const manualReasonMissing =
+    !voucher && manualDiscount > 0 && discountReason.trim().length < 3;
+  const discountBlocked =
+    voucherInsufficient || manualDiscountInvalid || manualReasonMissing;
 
   function addLine(line: CartLine) {
     setCart((current) => {
@@ -225,17 +322,86 @@ export function PosClient({
     setCart((current) => current.filter((line) => line.key !== key));
   }
 
-  function submitOrder(method: PaymentMethod) {
+  async function applyVoucher() {
+    if (voucherPending) return;
+    const code = voucherInput.trim();
+    if (!code) {
+      setVoucherError("Masukkan kode voucher.");
+      return;
+    }
+    setVoucherPending(true);
+    setVoucherError(null);
+    try {
+      const result = await previewVoucher({ code, subtotal });
+      if (result.error || !result.voucher) {
+        setVoucher(null);
+        setVoucherError(result.error ?? "Voucher tidak valid.");
+        return;
+      }
+      setVoucher({
+        code: result.voucher.code,
+        name: result.voucher.name,
+        discountType: result.voucher.discountType,
+        discountValue: result.voucher.discountValue,
+        minPurchase: result.voucher.minPurchase,
+        maxDiscount: result.voucher.maxDiscount,
+      });
+      setVoucherInput(result.voucher.code);
+      setManualDiscountInput("");
+      setDiscountReason("");
+      setError(null);
+    } catch {
+      setVoucherError("Gagal memeriksa voucher. Coba lagi.");
+    } finally {
+      setVoucherPending(false);
+    }
+  }
+
+  function removeVoucher() {
+    setVoucher(null);
+    setVoucherError(null);
+    setVoucherInput("");
+  }
+
+  function submitOrder(method: "cash" | "qris" | "split") {
     if (pending) return;
     if (cart.length === 0) {
       setError("Keranjang masih kosong. Pilih produk terlebih dahulu.");
+      return;
+    }
+    if (discountBlocked) {
+      setError(
+        voucherInsufficient
+          ? "Voucher tidak berlaku lagi untuk isi keranjang ini."
+          : manualDiscountInvalid
+            ? "Diskon manual melebihi subtotal."
+            : "Alasan diskon manual wajib diisi (minimal 3 karakter).",
+      );
       return;
     }
     if (method === "cash" && paid < total) {
       setError("Uang dibayar kurang dari total tagihan.");
       return;
     }
+    if (method === "split") {
+      if (!splitHasPayment || splitError) {
+        setError(splitError ?? "Masukkan nominal tunai atau QRIS.");
+        return;
+      }
+    }
     setError(null);
+
+    const parts =
+      method === "split"
+        ? [
+            ...(splitQris > 0
+              ? [{ method: "qris" as PaymentMethod, amount: splitQris }]
+              : []),
+            ...(splitCash > 0
+              ? [{ method: "cash" as PaymentMethod, amount: splitCash }]
+              : []),
+          ]
+        : undefined;
 
     startTransition(async () => {
       const result = await createOrder({
@@ -247,11 +413,20 @@ export function PosClient({
           note: line.note || undefined,
         })),
         orderType,
-        paymentMethod: method,
+        paymentMethod: method === "qris" ? "qris" : "cash",
         tableNumber: orderType === "dine_in" ? tableNumber : undefined,
         customerName: customerName || undefined,
         notes: notes || undefined,
-        paidAmount: method === "cash" ? paid : total,
+        paidAmount:
+          method === "cash" ? paid : method === "qris" ? total : 0,
+        paymentParts: parts,
+        voucherCode: voucher?.code,
+        manualDiscount:
+          !voucher && manualDiscount > 0 ? manualDiscount : undefined,
+        discountReason:
+          !voucher && manualDiscount > 0
+            ? discountReason.trim()
+            : undefined,
       });
       if (result?.error) {
         setError(result.error);
@@ -507,6 +682,16 @@ export function PosClient({
             <span className="text-ios-secondary">Subtotal</span>
             <span>{formatRupiah(totals.subtotal)}</span>
           </div>
+          {discountAmount > 0 ? (
+            <div className="flex items-center justify-between text-[13px] text-[#14833b]">
+              <span>
+                Diskon {voucher ? `(${voucher.code})` : "(manual)"}
+              </span>
+              <span className="font-semibold">
+                −{formatRupiah(discountAmount)}
+              </span>
+            </div>
+          ) : null}
           {charges.serviceRate > 0 || totals.serviceAmount > 0 ? (
             <div className="flex items-center justify-between text-[13px]">
               <span className="text-ios-secondary">
@@ -528,6 +713,101 @@ export function PosClient({
             <span className="text-[24px] font-bold tracking-[-0.03em]">
               {formatRupiah(total)}
             </span>
+          </div>
+          <div className="space-y-2 rounded-2xl border border-white/65 bg-white/25 p-3">
+            <p className="text-[13px] font-semibold">Diskon &amp; voucher</p>
+            {voucher ? (
+              <div className="flex items-center justify-between gap-2 rounded-xl bg-ios-green/15 px-3 py-2 text-[13px]">
+                <div className="min-w-0">
+                  <p className="truncate font-semibold text-[#1f8f3f]">
+                    {voucher.code} · {voucher.name}
+                  </p>
+                  <p className="text-[12px] text-ios-secondary">
+                    {voucherDiscount > 0
+                      ? `Diskon ${formatRupiah(voucherDiscount)}`
+                      : "Voucher belum memenuhi syarat"}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={removeVoucher}
+                  className="shrink-0 cursor-pointer rounded-full px-2.5 py-1 text-[12px] font-semibold text-ios-red hover:bg-ios-red/10"
+                >
+                  Hapus
+                </button>
+              </div>
+            ) : (
+              <div className="flex gap-2">
+                <Input
+                  value={voucherInput}
+                  onChange={(event) => setVoucherInput(event.target.value)}
+                  placeholder="Kode voucher"
+                  aria-label="Kode voucher"
+                  autoComplete="off"
+                  maxLength={40}
+                  className="h-10 text-[13px] uppercase"
+                />
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  className="h-10 shrink-0 rounded-full px-3.5"
+                  disabled={voucherPending || cart.length === 0}
+                  onClick={applyVoucher}
+                >
+                  {voucherPending ? (
+                    <LoaderCircle className="h-4 w-4 animate-spin" />
+                  ) : (
+                    "Pakai"
+                  )}
+                </Button>
+              </div>
+            )}
+            {voucherError ? (
+              <p className="text-[12px] font-medium text-ios-red">{voucherError}</p>
+            ) : null}
+            {voucher && voucherDiscount <= 0 ? (
+              <p className="text-[12px] font-medium text-ios-red">
+                {voucher.minPurchase > 0
+                  ? `Voucher butuh minimal belanja ${formatRupiah(voucher.minPurchase)}. Tambah item atau hapus voucher.`
+                  : "Voucher tidak lagi berlaku untuk isi keranjang ini."}
+              </p>
+            ) : null}
+            {!voucher && canApproveDiscounts ? (
+              <div className="grid gap-2">
+                <Input
+                  value={manualDiscountInput}
+                  onChange={(event) => setManualDiscountInput(event.target.value)}
+                  inputMode="numeric"
+                  placeholder="Diskon manual (Rp)"
+                  aria-label="Diskon manual (Rp)"
+                  autoComplete="off"
+                  className="h-10 text-[13px]"
+                />
+                {manualDiscount > 0 ? (
+                  <Input
+                    value={discountReason}
+                    onChange={(event) => setDiscountReason(event.target.value)}
+                    placeholder="Alasan diskon manual (wajib)"
+                    aria-label="Alasan diskon manual"
+                    autoComplete="off"
+                    maxLength={200}
+                    className="h-10 text-[13px]"
+                  />
+                ) : null}
+                {manualDiscountInvalid ? (
+                  <p className="text-[12px] font-medium text-ios-red">
+                    Diskon manual melebihi subtotal.
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+            {!canApproveDiscounts && !voucher ? (
+              <p className="text-[12px] text-ios-secondary">
+                Diskon manual hanya untuk pengguna dengan izin persetujuan
+                diskon. Voucher aktif tetap bisa dipakai.
+              </p>
+            ) : null}
           </div>
           <div className="grid gap-2">
             <label
@@ -564,24 +844,29 @@ export function PosClient({
         </div>
 
         <div className="space-y-2 border-t border-white/55 pt-3">
-          <div className="grid grid-cols-2 gap-1 rounded-full bg-white/35 p-1">
-            {(["cash", "qris"] as const).map((method) => (
+          <div className="grid grid-cols-3 gap-1 rounded-full bg-white/35 p-1">
+            {(["cash", "qris", "split"] as const).map((method) => (
               <button
                 key={method}
                 type="button"
                 onClick={() => {
                   setPaymentMethod(method);
+                  setQrisDialog(false);
                   setError(null);
                 }}
                 aria-pressed={paymentMethod === method}
                 className={cn(
-                  "flex h-10 cursor-pointer items-center justify-center rounded-full text-[13px] font-semibold transition",
+                  "flex h-10 cursor-pointer items-center justify-center rounded-full px-1 text-[12.5px] font-semibold transition",
                   paymentMethod === method
                     ? "bg-white text-ios-label shadow-[0_1px_3px_rgba(0,0,0,0.08)]"
                     : "text-ios-secondary hover:text-ios-label",
                 )}
               >
-                {method === "cash" ? "Tunai" : "QRIS"}
+                {method === "cash"
+                  ? "Tunai"
+                  : method === "qris"
+                    ? "QRIS"
+                    : "Split / sebagian"}
               </button>
             ))}
           </div>
@@ -637,17 +922,121 @@ export function PosClient({
                 </span>
               </div>
             </>
-          ) : (
+          ) : paymentMethod === "qris" ? (
             <div className="rounded-2xl bg-ios-blue-soft px-4 py-3.5 text-[13px] text-ios-blue">
               <p className="flex items-center gap-1.5 font-semibold">
                 <QrCode className="h-4 w-4" />
                 Pembayaran QRIS
               </p>
-              <p className="mt-1 leading-relaxed">
-                Minta pelanggan memindai QRIS toko, lalu tekan tombol terima
-                pembayaran setelah dana masuk. Nominal tercatat pas sebesar
-                total tagihan.
+              {qrisImage ? (
+                <div className="mt-3 rounded-2xl bg-white p-3 shadow-ios">
+                  <QrisCode
+                    src={qrisImage}
+                    size={220}
+                    className="mx-auto max-w-[210px]"
+                  />
+                </div>
+              ) : null}
+              <p className="mt-2 leading-relaxed">
+                {qrisImage
+                  ? "Minta pelanggan memindai kode QRIS di atas, lalu tekan tombol terima pembayaran setelah dana masuk. Nominal tercatat pas sebesar total tagihan."
+                  : "Gambar QRIS belum diunggah di Pengaturan. Minta pelanggan memindai QRIS toko, lalu tekan tombol terima pembayaran setelah dana masuk. Nominal tercatat pas sebesar total tagihan."}
               </p>
+            </div>
+          ) : (
+            <div className="space-y-2.5 rounded-2xl bg-ios-fill px-4 py-3.5">
+              <p className="text-[13px] font-semibold">Split / bayar sebagian</p>
+              <p className="text-[12px] leading-relaxed text-ios-secondary">
+                Isi nominal tunai dan/atau QRIS. Bila dibayar kurang dari total,
+                kekurangannya disimpan sebagai sisa tagihan (deposit) dan bisa
+                dilunasi dari halaman detail pesanan.
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                <label className="space-y-1 text-[12px] font-medium text-ios-secondary">
+                  <span>Tunai diterima (Rp)</span>
+                  <Input
+                    value={splitCashInput}
+                    onChange={(event) => setSplitCashInput(event.target.value)}
+                    inputMode="numeric"
+                    placeholder="0"
+                    autoComplete="off"
+                    aria-label="Tunai diterima untuk split atau sebagian"
+                    className="h-10 text-[13px]"
+                  />
+                </label>
+                <label className="space-y-1 text-[12px] font-medium text-ios-secondary">
+                  <span>Nominal QRIS (Rp)</span>
+                  <Input
+                    value={splitQrisInput}
+                    onChange={(event) => setSplitQrisInput(event.target.value)}
+                    inputMode="numeric"
+                    placeholder="0"
+                    autoComplete="off"
+                    aria-label="Nominal QRIS untuk split atau sebagian"
+                    className="h-10 text-[13px]"
+                  />
+                </label>
+              </div>
+              {splitQris > 0 ? (
+                qrisImage ? (
+                  <div className="flex items-center gap-3 rounded-2xl bg-white/70 p-2.5">
+                    <QrisCode
+                      src={qrisImage}
+                      size={96}
+                      className="h-24 w-24 shrink-0"
+                    />
+                    <p className="text-[12px] leading-relaxed text-ios-secondary">
+                      Minta pelanggan memindai kode QRIS ini untuk bagian QRIS{" "}
+                      {formatRupiah(splitQrisApplied)}.
+                    </p>
+                  </div>
+                ) : (
+                  <p className="text-[12px] leading-relaxed text-ios-secondary">
+                    Gambar QRIS belum diunggah di Pengaturan. Catat pembayaran
+                    QRIS setelah dana masuk.
+                  </p>
+                )
+              ) : null}
+              <button
+                type="button"
+                disabled={total <= 0}
+                onClick={() => {
+                  setSplitCashInput(String(total));
+                  setSplitQrisInput("");
+                }}
+                className="cursor-pointer rounded-full border border-white/85 bg-white/60 px-3.5 py-1.5 text-[12px] font-semibold text-ios-label shadow-[0_6px_14px_-10px_rgba(60,80,150,0.45)] transition hover:bg-white/85 disabled:pointer-events-none disabled:opacity-50"
+              >
+                Tunai pas {formatRupiah(total)}
+              </button>
+              {splitError && splitHasPayment ? (
+                <p className="text-[12px] font-medium text-ios-red">
+                  {splitError}
+                </p>
+              ) : null}
+              {splitHasPayment ? (
+                <dl className="space-y-1 border-t border-white/60 pt-2 text-[13px]">
+                  <div className="flex justify-between gap-2">
+                    <dt className="text-ios-secondary">Dibayar sekarang</dt>
+                    <dd className="font-semibold">{formatRupiah(splitPaid)}</dd>
+                  </div>
+                  {splitChange > 0 ? (
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-ios-secondary">Kembalian</dt>
+                      <dd className="font-semibold text-[#1f8f3f]">
+                        {formatRupiah(splitChange)}
+                      </dd>
+                    </div>
+                  ) : null}
+                  {splitRemaining > 0 ? (
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-ios-secondary">Sisa tagihan</dt>
+                      <dd className="font-semibold text-[#b25e00]">
+                        {formatRupiah(splitRemaining)}
+                      </dd>
+                    </div>
+                  ) : null}
+                </dl>
+              ) : null}
             </div>
           )}
         </div>
@@ -660,15 +1049,18 @@ export function PosClient({
           disabled={
             pending ||
             cart.length === 0 ||
-            (paymentMethod === "cash" && paid < total)
+            discountBlocked ||
+            (paymentMethod === "cash" && paid < total) ||
+            (paymentMethod === "split" &&
+              (!splitHasPayment || Boolean(splitError)))
           }
           onClick={() => {
             if (paymentMethod === "qris") {
-              if (cart.length === 0) return;
+              if (cart.length === 0 || discountBlocked) return;
               setError(null);
               setQrisDialog(true);
             } else {
-              submitOrder("cash");
+              submitOrder(paymentMethod);
             }
           }}
         >
@@ -680,6 +1072,12 @@ export function PosClient({
           ) : paymentMethod === "qris" ? (
             <>
               Terima pembayaran QRIS
+            </>
+          ) : paymentMethod === "split" ? (
+            <>
+              {total > 0 && splitPaid >= total
+                ? "Bayar & simpan pesanan"
+                : "Simpan dengan sisa bayar"}
             </>
           ) : (
             <>
@@ -724,6 +1122,19 @@ export function PosClient({
               Pastikan pelanggan sudah memindai QRIS toko dan pembayaran
               sebesar berikut sudah diterima.
             </p>
+            {qrisImage ? (
+              <div className="mt-3 rounded-2xl bg-white p-3 shadow-ios">
+                <QrisCode
+                  src={qrisImage}
+                  size={220}
+                  className="mx-auto max-w-[210px]"
+                />
+              </div>
+            ) : (
+              <p className="mt-3 rounded-2xl bg-ios-fill px-4 py-3 text-[13px] leading-relaxed text-ios-secondary">
+                Gambar QRIS belum diunggah di Pengaturan.
+              </p>
+            )}
             <p className="mt-3 rounded-2xl bg-ios-fill px-4 py-3 text-[22px] font-semibold tracking-[-0.02em]">
               {formatRupiah(total)}
             </p>

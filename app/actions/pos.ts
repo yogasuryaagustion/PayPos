@@ -3,15 +3,29 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
+import { writeAuditLog } from "@/lib/audit/log";
 import { PERMISSIONS } from "@/lib/auth/permissions";
 import { getSession } from "@/lib/auth/session";
+import {
+  computeVoucherDiscount,
+  isDiscountType,
+  type DiscountType,
+} from "@/lib/discounts/calc";
 import { applyOrderStock } from "@/lib/inventory/stock";
-import { UUID_RE } from "@/lib/menu/format";
+import { formatRupiah, UUID_RE } from "@/lib/menu/format";
+import {
+  cashMovementEffect,
+  isCashMovementType,
+  summarizeCashMovements,
+} from "@/lib/pos/cash";
 import { computeOrderCharges } from "@/lib/pos/charges";
 import {
   isOrderStatus,
   NEXT_STATUSES,
+  PAYMENT_STATUS_LABEL,
+  type OrderPaymentMethod,
   type OrderStatus,
+  type PaymentMethod,
 } from "@/lib/pos/order";
 import { getStoreSettings } from "@/lib/settings/store";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -33,6 +47,17 @@ function firstIssue(error: z.ZodError): string {
 
 function cleanText(value: unknown, max: number) {
   return String(value ?? "").trim().slice(0, max);
+}
+
+function actorLabel(profile: {
+  full_name?: string | null;
+  email?: string | null;
+}) {
+  return profile.full_name || profile.email || "Pengguna";
+}
+
+function paymentMethodLabel(method: string) {
+  return method === "qris" ? "QRIS" : "Tunai";
 }
 
 // ---------------------------------------------------------------------------
@@ -73,22 +98,119 @@ export async function openCashSession(
     return { error: "Masih ada sesi kas yang terbuka. Tutup dulu sebelum membuka sesi baru." };
   }
 
-  const { error } = await admin.from("cash_sessions").insert({
-    opened_by: session.user.id,
-    opened_by_name: session.profile.full_name || session.profile.email || "Kasir",
-    opening_cash: parsed.data.openingCash,
-  });
+  const { data: createdSession, error } = await admin
+    .from("cash_sessions")
+    .insert({
+      opened_by: session.user.id,
+      opened_by_name: actorLabel(session.profile),
+      opening_cash: parsed.data.openingCash,
+    })
+    .select("id")
+    .single();
 
-  if (error) {
-    if (error.code === "23505") {
+  if (error || !createdSession) {
+    if (error?.code === "23505") {
       return { error: "Masih ada sesi kas yang terbuka. Tutup dulu sebelum membuka sesi baru." };
     }
     return { error: "Gagal membuka sesi kas. Coba lagi." };
   }
 
+  await writeAuditLog(admin, {
+    action: "cash",
+    actorId: session.user.id,
+    actorName: actorLabel(session.profile),
+    reason: `Sesi kas dibuka dengan modal awal ${formatRupiah(parsed.data.openingCash)}.`,
+    amount: parsed.data.openingCash,
+    entityType: "cash_session",
+    entityLabel: "Sesi kas",
+    details: { sessionId: createdSession.id, openingCash: parsed.data.openingCash },
+  });
+
   revalidatePath("/kasir");
   revalidatePath("/kasir/sesi");
   return { success: "Sesi kas dibuka. Silakan mulai transaksi." };
+}
+
+const cashMovementSchema = z.object({
+  sessionId: z.string().regex(UUID_RE, { error: "Sesi kas tidak valid." }),
+  type: z
+    .string()
+    .refine(isCashMovementType, { error: "Jenis kas tidak valid." }),
+  amount: z
+    .number({ error: "Nominal tidak valid." })
+    .int({ error: "Nominal tidak valid." })
+    .min(1, { error: "Nominal minimal Rp 1." })
+    .max(1_000_000_000, { error: "Nominal terlalu besar." }),
+  note: z
+    .string()
+    .trim()
+    .min(2, { error: "Catatan wajib diisi (minimal 2 karakter)." })
+    .max(200, { error: "Catatan terlalu panjang." }),
+});
+
+/** Records cash in, cash out, or a deposit during the open cash session. */
+export async function addCashMovement(
+  _prev: FormState,
+  formData: FormData,
+): Promise<FormState> {
+  const session = await getSession();
+  if (!session?.permissions.includes(PERMISSIONS.paymentsManage)) {
+    return { error: NO_SESSION_ACCESS };
+  }
+
+  const parsed = cashMovementSchema.safeParse({
+    sessionId: String(formData.get("sessionId") ?? ""),
+    type: String(formData.get("type") ?? ""),
+    amount: priceFrom(formData, "amount"),
+    note: String(formData.get("note") ?? ""),
+  });
+  if (!parsed.success) return { error: firstIssue(parsed.error) };
+
+  const admin = createAdminClient();
+  const { data: target } = await admin
+    .from("cash_sessions")
+    .select("id, status")
+    .eq("id", parsed.data.sessionId)
+    .maybeSingle();
+  if (!target) return { error: "Sesi kas tidak ditemukan." };
+  if (target.status !== "open") {
+    return { error: "Sesi kas ini sudah ditutup. Kas tidak bisa diubah." };
+  }
+
+  const type = parsed.data.type;
+  const { error } = await admin.from("cash_movements").insert({
+    cash_session_id: parsed.data.sessionId,
+    movement_type: type,
+    amount: parsed.data.amount,
+    note: parsed.data.note,
+    created_by: session.user.id,
+    created_by_name: actorLabel(session.profile),
+  });
+  if (error) return { error: "Gagal mencatat pergerakan kas. Coba lagi." };
+
+  const labels = { in: "Kas masuk", out: "Kas keluar", deposit: "Setoran" } as const;
+  await writeAuditLog(admin, {
+    action: "cash",
+    actorId: session.user.id,
+    actorName: actorLabel(session.profile),
+    reason: `${labels[type]} ${formatRupiah(parsed.data.amount)}: ${parsed.data.note}`,
+    amount: parsed.data.amount,
+    entityType: "cash_session",
+    entityLabel: "Sesi kas",
+    details: {
+      sessionId: parsed.data.sessionId,
+      type,
+      effect: cashMovementEffect(type, parsed.data.amount),
+      note: parsed.data.note,
+    },
+  });
+
+  revalidatePath("/kasir/sesi");
+  revalidatePath("/laporan");
+  revalidatePath("/dashboard");
+  return {
+    success: `${labels[type]} ${formatRupiah(parsed.data.amount)} dicatat.`,
+  };
 }
 
 const closeSchema = z.object({
@@ -123,7 +245,7 @@ export async function closeCashSession(
   const admin = createAdminClient();
   const { data: target } = await admin
     .from("cash_sessions")
-    .select("id, status")
+    .select("id, status, opening_cash")
     .eq("id", parsed.data.sessionId)
     .maybeSingle();
 
@@ -132,13 +254,48 @@ export async function closeCashSession(
     return { error: "Sesi kas ini sudah ditutup." };
   }
 
+  // Compute expected drawer cash from cash payments and cash movements.
+  const [{ data: sessionOrders }, { data: movements }] = await Promise.all([
+    admin
+      .from("orders")
+      .select("id, status")
+      .eq("cash_session_id", parsed.data.sessionId),
+    admin
+      .from("cash_movements")
+      .select("movement_type, amount")
+      .eq("cash_session_id", parsed.data.sessionId),
+  ]);
+  const validOrderIds = (sessionOrders ?? [])
+    .filter((row) => row.status !== "cancelled" && row.status !== "refunded")
+    .map((row) => row.id as string);
+  let cashSales = 0;
+  if (validOrderIds.length > 0) {
+    const { data: paymentRows } = await admin
+      .from("order_payments")
+      .select("amount")
+      .in("order_id", validOrderIds)
+      .eq("payment_method", "cash");
+    cashSales = (paymentRows ?? []).reduce(
+      (sum, row) => sum + Number(row.amount ?? 0),
+      0,
+    );
+  }
+  const movementSummary = summarizeCashMovements(
+    (movements ?? []).map((row) => ({
+      movement_type: String(row.movement_type ?? ""),
+      amount: Number(row.amount ?? 0),
+    })),
+  );
+  const expectedCash =
+    Number(target.opening_cash ?? 0) + cashSales + movementSummary.net;
+  const closeDifference = parsed.data.closingCash - expectedCash;
+
   const { data: updated, error } = await admin
     .from("cash_sessions")
     .update({
       status: "closed",
       closed_by: session.user.id,
-      closed_by_name:
-        session.profile.full_name || session.profile.email || "Kasir",
+      closed_by_name: actorLabel(session.profile),
       closed_at: new Date().toISOString(),
       closing_cash: parsed.data.closingCash,
       notes: parsed.data.notes || null,
@@ -152,9 +309,39 @@ export async function closeCashSession(
     return { error: "Gagal menutup sesi kas. Coba lagi." };
   }
 
+  const differenceText =
+    closeDifference === 0
+      ? "pas"
+      : closeDifference > 0
+        ? `lebih ${formatRupiah(closeDifference)}`
+        : `kurang ${formatRupiah(Math.abs(closeDifference))}`;
+  await writeAuditLog(admin, {
+    action: "cash",
+    actorId: session.user.id,
+    actorName: actorLabel(session.profile),
+    reason: `Sesi kas ditutup. Uang fisik ${formatRupiah(parsed.data.closingCash)}, seharusnya ${formatRupiah(expectedCash)}, selisih ${differenceText}.${parsed.data.notes ? ` Catatan: ${parsed.data.notes}` : ""}`,
+    amount: parsed.data.closingCash,
+    entityType: "cash_session",
+    entityLabel: "Sesi kas",
+    details: {
+      sessionId: parsed.data.sessionId,
+      openingCash: Number(target.opening_cash ?? 0),
+      cashSales,
+      cashMovementsNet: movementSummary.net,
+      cashIn: movementSummary.cashIn,
+      cashOut: movementSummary.cashOut,
+      deposit: movementSummary.deposit,
+      expectedCash,
+      closingCash: parsed.data.closingCash,
+      difference: closeDifference,
+      notes: parsed.data.notes || null,
+    },
+  });
+
   revalidatePath("/kasir");
   revalidatePath("/kasir/sesi");
   revalidatePath("/pesanan");
+  revalidatePath("/laporan");
   redirect(
     `/kasir/sesi?ok=${encodeURIComponent("Sesi kas ditutup.")}`,
   );
@@ -195,6 +382,30 @@ const orderSchema = z.object({
     .int({ error: "Uang dibayar tidak valid." })
     .min(0, { error: "Uang dibayar tidak boleh negatif." })
     .max(1_000_000_000, { error: "Uang dibayar terlalu besar." }),
+  /** Split or partial payment parts. When omitted, paymentMethod + paidAmount are used. */
+  paymentParts: z
+    .array(
+      z.object({
+        method: z.enum(["cash", "qris"], {
+          error: "Metode pembayaran tidak valid.",
+        }),
+        amount: z
+          .number({ error: "Nominal pembayaran tidak valid." })
+          .int({ error: "Nominal pembayaran tidak valid." })
+          .min(0, { error: "Nominal pembayaran tidak boleh negatif." })
+          .max(1_000_000_000, { error: "Nominal pembayaran terlalu besar." }),
+      }),
+    )
+    .max(4)
+    .optional(),
+  voucherCode: z.string().trim().max(40).optional(),
+  manualDiscount: z
+    .number({ error: "Diskon manual tidak valid." })
+    .int({ error: "Diskon manual tidak valid." })
+    .min(0, { error: "Diskon manual tidak boleh negatif." })
+    .max(1_000_000_000, { error: "Diskon manual terlalu besar." })
+    .optional(),
+  discountReason: z.string().trim().max(200).optional(),
 });
 
 export type CreateOrderInput = z.input<typeof orderSchema>;
@@ -433,19 +644,171 @@ export async function createOrder(
   }
 
   const subtotal = pricedItems.reduce((sum, item) => sum + item.lineTotal, 0);
-  const charges = computeOrderCharges(subtotal, {
-    taxRate: storeSettings.taxRate,
-    serviceRate: storeSettings.serviceRate,
-  });
-  const total = charges.total;
-  const paymentMethod = data.paymentMethod;
+  const actor = actorLabel(session.profile);
 
-  if (paymentMethod === "cash" && data.paidAmount < total) {
-    return { error: "Uang dibayar kurang dari total tagihan." };
+  // Discount: voucher code first, otherwise a manual discount with approval.
+  let discountAmount = 0;
+  let discountType: "manual" | "voucher" | null = null;
+  let voucherId: string | null = null;
+  let voucherCode: string | null = null;
+  let discountReason: string | null = null;
+  let discountApprovedBy: string | null = null;
+  let discountApprovedByName: string | null = null;
+
+  const requestedVoucher = cleanText(data.voucherCode, 40).toUpperCase();
+  if (requestedVoucher) {
+    const { data: voucher } = await admin
+      .from("vouchers")
+      .select(
+        "id, code, name, discount_type, discount_value, min_purchase, max_discount, starts_at, ends_at, usage_limit, is_active",
+      )
+      .ilike("code", requestedVoucher)
+      .maybeSingle();
+
+    if (!voucher) return { error: "Kode voucher tidak ditemukan." };
+    if (!voucher.is_active) return { error: "Voucher ini sedang nonaktif." };
+
+    const now = Date.now();
+    if (
+      voucher.starts_at &&
+      new Date(voucher.starts_at as string).getTime() > now
+    ) {
+      return { error: "Voucher ini belum berlaku." };
+    }
+    if (
+      voucher.ends_at &&
+      new Date(voucher.ends_at as string).getTime() < now
+    ) {
+      return { error: "Voucher ini sudah kedaluwarsa." };
+    }
+
+    if (voucher.usage_limit !== null && voucher.usage_limit !== undefined) {
+      const { data: usedRows } = await admin
+        .from("orders")
+        .select("status")
+        .eq("voucher_id", voucher.id);
+      const usageCount = (usedRows ?? []).filter(
+        (row) => row.status !== "cancelled" && row.status !== "refunded",
+      ).length;
+      if (usageCount >= Number(voucher.usage_limit)) {
+        return { error: "Kuota pemakaian voucher sudah habis." };
+      }
+    }
+
+    if (subtotal < Number(voucher.min_purchase ?? 0)) {
+      return {
+        error: `Voucher ${voucher.code} berlaku untuk pembelian minimal ${formatRupiah(Number(voucher.min_purchase ?? 0))}.`,
+      };
+    }
+
+    const ruleType: DiscountType = isDiscountType(voucher.discount_type)
+      ? voucher.discount_type
+      : "fixed";
+    const voucherDiscount = computeVoucherDiscount(subtotal, {
+      discount_type: ruleType,
+      discount_value: Number(voucher.discount_value ?? 0),
+      min_purchase: Number(voucher.min_purchase ?? 0),
+      max_discount:
+        voucher.max_discount === null || voucher.max_discount === undefined
+          ? null
+          : Number(voucher.max_discount),
+    });
+    if (voucherDiscount <= 0) {
+      return { error: "Voucher tidak menghasilkan diskon untuk pesanan ini." };
+    }
+
+    discountAmount = voucherDiscount;
+    discountType = "voucher";
+    voucherId = voucher.id as string;
+    voucherCode = (voucher.code as string) || requestedVoucher;
+    discountReason = `Voucher ${voucherCode} — ${voucher.name as string}`;
+  } else if (data.manualDiscount && data.manualDiscount > 0) {
+    if (!session.permissions.includes(PERMISSIONS.discountsApprove)) {
+      return { error: "Anda tidak punya akses untuk memberi diskon manual." };
+    }
+    if (data.manualDiscount > subtotal) {
+      return { error: "Diskon manual tidak boleh melebihi subtotal." };
+    }
+    const manualReason = cleanText(data.discountReason, 200);
+    if (manualReason.length < 3) {
+      return {
+        error: "Alasan diskon manual wajib diisi (minimal 3 karakter).",
+      };
+    }
+    discountAmount = Math.round(data.manualDiscount);
+    discountType = "manual";
+    discountReason = manualReason;
+    discountApprovedBy = session.user.id;
+    discountApprovedByName = actor;
   }
 
-  const paidAmount = paymentMethod === "qris" ? total : data.paidAmount;
-  const changeAmount = paymentMethod === "qris" ? 0 : paidAmount - total;
+  const charges = computeOrderCharges(
+    subtotal,
+    {
+      taxRate: storeSettings.taxRate,
+      serviceRate: storeSettings.serviceRate,
+    },
+    discountAmount,
+  );
+  discountAmount = charges.discountAmount;
+  const total = charges.total;
+
+  // Payment: full cash/QRIS, split across methods, or a partial payment (deposit).
+  const requestedParts = (data.paymentParts ?? []).filter(
+    (part) => part.amount > 0,
+  );
+  const usingParts = requestedParts.length > 0;
+  let cashTendered = 0;
+  let qrisTendered = 0;
+  if (usingParts) {
+    for (const part of requestedParts) {
+      if (part.method === "cash") cashTendered += part.amount;
+      else qrisTendered += part.amount;
+    }
+  } else if (data.paymentMethod === "qris") {
+    qrisTendered = total;
+  } else {
+    if (data.paidAmount < total) {
+      return { error: "Uang dibayar kurang dari total tagihan." };
+    }
+    cashTendered = data.paidAmount;
+  }
+
+  if (qrisTendered > total) {
+    return { error: "Nominal QRIS melebihi total tagihan." };
+  }
+  const qrisApplied = qrisTendered;
+  const remainingForCash = Math.max(0, total - qrisApplied);
+  if (cashTendered > 0 && remainingForCash === 0) {
+    return {
+      error: "Total tagihan sudah tertutup QRIS. Kosongkan nominal tunai.",
+    };
+  }
+  const cashApplied = Math.min(cashTendered, remainingForCash);
+  const changeAmount = Math.max(0, cashTendered - cashApplied);
+  const amountPaid = Math.min(total, qrisApplied + cashApplied);
+  const tenderedTotal = qrisTendered + cashTendered;
+
+  if (total > 0 && amountPaid <= 0) {
+    return { error: "Masukkan nominal pembayaran tunai atau QRIS." };
+  }
+
+  const paymentStatus: "unpaid" | "partial" | "paid" =
+    amountPaid >= total ? "paid" : amountPaid > 0 ? "partial" : "unpaid";
+  const paymentMethodStored: OrderPaymentMethod =
+    qrisApplied > 0 && cashApplied > 0
+      ? "split"
+      : qrisApplied > 0
+        ? "qris"
+        : "cash";
+  const paymentRows = [
+    ...(qrisApplied > 0
+      ? [{ method: "qris" as PaymentMethod, amount: qrisApplied }]
+      : []),
+    ...(cashApplied > 0
+      ? [{ method: "cash" as PaymentMethod, amount: cashApplied }]
+      : []),
+  ];
 
   const { data: orderNumber, error: numberError } = await admin.rpc(
     "next_order_number",
@@ -501,9 +864,18 @@ export async function createOrder(
     service_amount: charges.serviceAmount,
     tax_amount: charges.taxAmount,
     total,
-    payment_method: paymentMethod,
-    paid_amount: paidAmount,
+    discount_amount: discountAmount,
+    discount_type: discountType,
+    voucher_id: voucherId,
+    voucher_code: voucherCode,
+    discount_reason: discountReason,
+    discount_approved_by: discountApprovedBy,
+    discount_approved_by_name: discountApprovedByName,
+    payment_method: paymentMethodStored,
+    paid_amount: tenderedTotal,
     change_amount: changeAmount,
+    amount_paid: amountPaid,
+    payment_status: paymentStatus,
   });
 
   if (orderError) {
@@ -526,6 +898,72 @@ export async function createOrder(
     }
   }
 
+  if (paymentRows.length > 0) {
+    const { error: paymentError } = await admin.from("order_payments").insert(
+      paymentRows.map((row) => ({
+        order_id: orderId,
+        amount: row.amount,
+        payment_method: row.method,
+        paid_at: new Date().toISOString(),
+        cashier_id: session.user.id,
+        cashier_name: cashierName,
+        note: "Pembayaran awal",
+      })),
+    );
+    if (paymentError) {
+      await admin.from("orders").delete().eq("id", orderId);
+      return { error: "Gagal menyimpan pembayaran pesanan. Coba lagi." };
+    }
+  }
+
+  if (discountAmount > 0) {
+    await writeAuditLog(admin, {
+      action: "discount",
+      actorId: session.user.id,
+      actorName: actor,
+      reason: discountReason ?? `Diskon ${formatRupiah(discountAmount)}`,
+      amount: discountAmount,
+      orderId,
+      orderNumber,
+      newStatus: "pending",
+      entityType: "order",
+      entityLabel: orderNumber,
+      details: {
+        discountType,
+        voucherCode,
+        approvedBy: discountApprovedByName,
+        subtotal,
+        discountAmount,
+        total,
+      },
+    });
+  }
+
+  if (paymentStatus !== "paid" || paymentMethodStored === "split") {
+    await writeAuditLog(admin, {
+      action: "payment",
+      actorId: session.user.id,
+      actorName: actor,
+      reason: `Pembayaran awal ${orderNumber}: ${paymentRows
+        .map((row) => `${paymentMethodLabel(row.method)} ${formatRupiah(row.amount)}`)
+        .join(" + ")}. Status ${PAYMENT_STATUS_LABEL[paymentStatus]}.`,
+      amount: amountPaid,
+      orderId,
+      orderNumber,
+      newStatus: "pending",
+      entityType: "order",
+      entityLabel: orderNumber,
+      details: {
+        paymentStatus,
+        amountPaid,
+        total,
+        remaining: Math.max(0, total - amountPaid),
+        changeAmount,
+        payments: paymentRows,
+      },
+    });
+  }
+
   await applyOrderStock(admin, {
     orderId,
     orderNumber,
@@ -539,8 +977,170 @@ export async function createOrder(
   revalidatePath("/pesanan");
   revalidatePath("/dashboard");
   revalidatePath("/inventaris");
+  revalidatePath("/laporan");
+  revalidatePath("/diskon");
 
   redirect(`/kasir/struk/${orderId}?baru=1`);
+}
+
+const addPaymentSchema = z.object({
+  orderId: z.string().regex(UUID_RE, { error: "Pesanan tidak valid." }),
+  method: z.enum(["cash", "qris"], {
+    error: "Metode pembayaran tidak valid.",
+  }),
+  amount: z
+    .number({ error: "Nominal tidak valid." })
+    .int({ error: "Nominal tidak valid." })
+    .min(1, { error: "Nominal minimal Rp 1." })
+    .max(1_000_000_000, { error: "Nominal terlalu besar." }),
+});
+
+/** Adds a later payment (settlement or additional split part) to an order. */
+export async function addOrderPayment(
+  _prev: FormState,
+  formData: FormData,
+): Promise<FormState> {
+  const session = await getSession();
+  if (!session?.permissions.includes(PERMISSIONS.paymentsManage)) {
+    return { error: "Anda tidak punya akses untuk mencatat pembayaran." };
+  }
+
+  const parsed = addPaymentSchema.safeParse({
+    orderId: String(formData.get("orderId") ?? ""),
+    method: String(formData.get("method") ?? ""),
+    amount: priceFrom(formData, "amount"),
+  });
+  if (!parsed.success) return { error: firstIssue(parsed.error) };
+
+  const admin = createAdminClient();
+  const { data: order } = await admin
+    .from("orders")
+    .select(
+      "id, order_number, status, total, amount_paid, change_amount, paid_amount, payment_method",
+    )
+    .eq("id", parsed.data.orderId)
+    .maybeSingle();
+
+  if (!order) return { error: "Pesanan tidak ditemukan." };
+  if (order.status === "cancelled" || order.status === "refunded") {
+    return { error: "Pesanan yang dibatalkan atau direfund tidak bisa dibayar." };
+  }
+
+  const total = Number(order.total ?? 0);
+  const alreadyPaid = Number(order.amount_paid ?? 0);
+  const remaining = Math.max(0, total - alreadyPaid);
+  if (remaining <= 0) return { error: "Pesanan ini sudah lunas." };
+
+  const method = parsed.data.method;
+  const tendered = parsed.data.amount;
+  if (method === "qris" && tendered > remaining) {
+    return {
+      error: `Nominal QRIS melebihi sisa tagihan (${formatRupiah(remaining)}).`,
+    };
+  }
+  const applied = method === "cash" ? Math.min(tendered, remaining) : tendered;
+  const change = method === "cash" ? tendered - applied : 0;
+  const newPaid = alreadyPaid + applied;
+  const paymentStatus: "unpaid" | "partial" | "paid" =
+    newPaid >= total ? "paid" : newPaid > 0 ? "partial" : "unpaid";
+  const actor = actorLabel(session.profile);
+
+  const { data: inserted, error: insertError } = await admin
+    .from("order_payments")
+    .insert({
+      order_id: order.id as string,
+      amount: applied,
+      payment_method: method,
+      paid_at: new Date().toISOString(),
+      cashier_id: session.user.id,
+      cashier_name: actor,
+      note:
+        method === "cash" && change > 0
+          ? `Kembalian ${formatRupiah(change)}`
+          : "Pembayaran lanjutan",
+    })
+    .select("id")
+    .single();
+
+  if (insertError || !inserted) {
+    return { error: "Gagal menyimpan pembayaran. Coba lagi." };
+  }
+
+  const { data: methodRows } = await admin
+    .from("order_payments")
+    .select("payment_method")
+    .eq("order_id", order.id as string);
+  const distinctMethods = new Set(
+    (methodRows ?? []).map((row) => String(row.payment_method)),
+  );
+  const nextMethod: OrderPaymentMethod =
+    distinctMethods.size > 1
+      ? "split"
+      : distinctMethods.has("qris")
+        ? "qris"
+        : "cash";
+
+  const { error: updateError } = await admin
+    .from("orders")
+    .update({
+      amount_paid: newPaid,
+      payment_status: paymentStatus,
+      payment_method: nextMethod,
+      paid_amount: Number(order.paid_amount ?? 0) + tendered,
+      change_amount: Number(order.change_amount ?? 0) + change,
+    })
+    .eq("id", order.id as string);
+
+  if (updateError) {
+    await admin
+      .from("order_payments")
+      .delete()
+      .eq("id", inserted.id as string);
+    return { error: "Gagal memperbarui status pembayaran. Coba lagi." };
+  }
+
+  const orderNumber = (order.order_number as string) || (order.id as string);
+  const logReason = `Pembayaran ${paymentMethodLabel(method)} ${formatRupiah(applied)}${change > 0 ? ` (kembalian ${formatRupiah(change)})` : ""} untuk ${orderNumber}.`;
+  const auditOk = await writeAuditLog(admin, {
+    action: "payment",
+    actorId: session.user.id,
+    actorName: actor,
+    reason: logReason,
+    amount: applied,
+    orderId: order.id as string,
+    orderNumber,
+    entityType: "order",
+    entityLabel: orderNumber,
+    details: {
+      method,
+      tendered,
+      applied,
+      change,
+      amountPaid: newPaid,
+      remaining: Math.max(0, total - newPaid),
+      paymentStatus,
+    },
+  });
+
+  revalidatePath(`/pesanan/${order.id}`);
+  revalidatePath("/pesanan");
+  revalidatePath("/kasir/sesi");
+  revalidatePath("/laporan");
+  revalidatePath("/dashboard");
+  revalidatePath("/kasir/struk", "layout");
+
+  const success = `Pembayaran ${formatRupiah(applied)} dicatat.${
+    change > 0 ? ` Kembalian ${formatRupiah(change)}.` : ""
+  } ${
+    paymentStatus === "paid"
+      ? "Pesanan lunas."
+      : `Sisa tagihan ${formatRupiah(total - newPaid)}.`
+  }`;
+  return auditOk
+    ? { success }
+    : {
+        success: `${success} Namun jejak audit gagal dicatat; hubungi administrator.`,
+      };
 }
 
 export async function updateOrderStatus(formData: FormData) {

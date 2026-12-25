@@ -10,13 +10,35 @@ export type OrderType = "dine_in" | "takeaway";
 
 export type PaymentMethod = "cash" | "qris";
 
-export const PAYMENT_METHOD_LABEL: Record<PaymentMethod, string> = {
+/** Stored payment method on an order; "split" means more than one method. */
+export type OrderPaymentMethod = PaymentMethod | "split";
+
+export const PAYMENT_METHOD_LABEL: Record<OrderPaymentMethod, string> = {
   cash: "Tunai",
   qris: "QRIS",
+  split: "Split / bertahap",
 };
 
 export function isPaymentMethod(value: unknown): value is PaymentMethod {
   return value === "cash" || value === "qris";
+}
+
+export type PaymentStatus = "unpaid" | "partial" | "paid";
+
+export const PAYMENT_STATUS_LABEL: Record<PaymentStatus, string> = {
+  unpaid: "Belum bayar",
+  partial: "Dibayar sebagian",
+  paid: "Lunas",
+};
+
+export const PAYMENT_STATUS_BADGE: Record<PaymentStatus, string> = {
+  unpaid: "bg-ios-red/10 text-ios-red",
+  partial: "bg-ios-orange/15 text-[#b25e00]",
+  paid: "bg-ios-green/15 text-[#1f8f3f]",
+};
+
+export function isPaymentStatus(value: unknown): value is PaymentStatus {
+  return value === "unpaid" || value === "partial" || value === "paid";
 }
 
 export const ORDER_STATUS_LABEL: Record<OrderStatus, string> = {

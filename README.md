@@ -11,9 +11,17 @@ Dibangun dengan Next.js 16 (App Router), Supabase (Postgres + Auth + Realtime), 
 4. **Dapur** — layar pesanan realtime, status persiapan, pemisahan makanan/minuman.
 5. **Inventaris & pembayaran** — bahan baku, resep produk, pergerakan stok otomatis dari pesanan, pembayaran tunai dan QRIS.
 6. **Analitik & produksi** — laporan penjualan dan keuangan dengan filter tanggal, rekonsiliasi sesi kas, header keamanan, indeks performa, halaman error, dan panduan deploy.
-7. **Pengaturan toko** — nama toko, pajak, biaya layanan, dan teks struk (izin `settings.manage`).
+7. **Pengaturan toko** — nama toko, pajak, biaya layanan, teks struk, dan gambar QRIS toko (izin `settings.manage`).
 8. **Refund & audit** — refund pesanan selesai dengan alasan dan izin `orders.refund`, pembatalan beralasan, pemulihan stok, dan jejak audit.
 9. **Riwayat audit** — halaman semua pembatalan dan refund dengan filter tanggal dan pencarian nomor pesanan, dipaginasi 100 catatan per halaman dengan filter tetap terbawa (izin `audit.view`).
+10. **Keamanan akun** — setiap pengguna dapat mengganti kata sandinya sendiri dengan memverifikasi sandi saat ini. Admin dapat mereset sandi pengguna lain dari menu Pengguna. Akun baru dan akun yang sandinya direset wajib mengganti sandi saat masuk berikutnya.
+11. **Diskon & voucher** — voucher persen atau nominal dengan minimal belanja, batas diskon, kuota, dan masa berlaku. Diskon manual memerlukan izin `discounts.approve` dan alasan wajib. Voucher aktif dapat dipakai kasir. Semua diskon tercatat di jejak audit.
+12. **Split bill & bayar sebagian** — satu pesanan dapat dibayar dengan beberapa metode (tunai dan QRIS), dibayar sebagian, lalu dilunasi bertahap. Status pembayaran `unpaid`, `partial`, atau `paid`; kelebihan tunai dicatat sebagai kembalian.
+13. **Kas shift lengkap** — kas masuk, kas keluar, dan setoran dapat dicatat selama sesi kas berjalan. Uang seharusnya dihitung dari modal awal, penjualan tunai, dan pergerakan kas.
+14. **Stok, HPP, dan belanja** — setiap bahan memiliki harga per satuan (HPP). Halaman belanja stok menambah stok dan memperbarui HPP. Stok opname menyesuaikan banyak bahan sekaligus. Dasbor menampilkan peringatan stok menipis.
+15. **Laporan lanjutan & ekspor** — margin per menu dari resep × HPP, analisis jam sibuk, ringkasan diskon dan piutang, ringkasan harian pemilik yang dapat dibagikan lewat WhatsApp atau disalin, serta ekspor CSV untuk pesanan, item, dan sesi kas (`/laporan/ekspor`).
+16. **Jejak audit diperluas** — mencatat perubahan menu, harga, stok, kas, diskon, voucher, pembayaran, pengguna, dan pengaturan selain pembatalan dan refund.
+17. **QRIS toko** — admin dapat mengunggah gambar QRIS (PNG, JPG, atau WebP, maksimal 1 MB) di Pengaturan. Gambar QRIS tampil di layar kasir pada metode QRIS dan split, serta di struk pesanan yang memiliki pembayaran QRIS.
 
 ## Persyaratan
 
@@ -30,7 +38,7 @@ Dibangun dengan Next.js 16 (App Router), Supabase (Postgres + Auth + Realtime), 
 
 2. Salin `.env.example` menjadi `.env.local`, lalu isi nilai Supabase dan akun admin awal.
 
-3. Terapkan semua migrasi di `supabase/migrations/` secara berurutan (`0001` sampai `0010`) ke database Supabase.
+3. Terapkan semua migrasi di `supabase/migrations/` secara berurutan (`0001` sampai `0014`) ke database Supabase.
 
 4. Buat akun administrator pertama:
 
@@ -66,6 +74,10 @@ Dibangun dengan Next.js 16 (App Router), Supabase (Postgres + Auth + Realtime), 
 - **Dapur**: dasbor, lihat menu, lihat pesanan, layar dapur.
 - Refund pesanan selesai hanya untuk peran dengan izin `orders.refund` (admin dan manajer).
 - Riwayat audit hanya untuk peran dengan izin `audit.view` (admin dan manajer).
+- Kelola voucher memakai izin `discounts.manage` dan persetujuan diskon manual memakai izin `discounts.approve` (admin dan manajer). Kasir tetap dapat memakai voucher aktif.
+- Ekspor CSV laporan mengikuti izin `reports.view` (admin dan manajer).
+- Setiap pengguna aktif dari semua peran dapat membuka `/ganti-sandi` untuk mengganti sandinya sendiri dan wajib memasukkan sandi saat ini.
+- Reset sandi pengguna lain hanya untuk peran dengan izin `users.manage` (admin). Pengguna yang direset wajib mengganti sandi sementara saat masuk berikutnya. Akun yang dibuat lewat menu Pengguna juga wajib mengganti sandi saat pertama masuk.
 
 Halaman dilindungi di server (`requirePermission`), dan setiap server action memeriksa izin sebelum menulis data dengan service-role client. Tabel publik memakai RLS untuk baca; tulis hanya lewat server action.
 
@@ -104,7 +116,7 @@ Halaman dilindungi di server (`requirePermission`), dan setiap server action mem
 ### Daftar periksa sebelum produksi
 
 - [ ] Semua migrasi `supabase/migrations/` sudah diterapkan.
-- [ ] Akun admin dibuat dan password default diganti.
+- [ ] Akun admin dibuat dan password default diganti (akun admin baru wajib mengganti sandi saat masuk pertama).
 - [ ] `.env.local` tidak masuk repositori (sudah di `.gitignore`).
 - [ ] `npm run lint`, `npm run typecheck`, dan `npm run build` lulus.
 - [ ] Halaman `/laporan` dapat dibuka admin/manajer dan ditolak untuk kasir/dapur.

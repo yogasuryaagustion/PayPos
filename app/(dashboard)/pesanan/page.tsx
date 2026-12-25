@@ -51,6 +51,8 @@ type OrderRow = {
   tableNumber: string | null;
   status: OrderStatus;
   total: number;
+  amountPaid: number;
+  paymentStatus: string;
   itemCount: number;
   cashierName: string;
   createdAt: string;
@@ -75,7 +77,7 @@ async function OrdersContent({
   let query = supabase
     .from("orders")
     .select(
-      "id, order_number, order_type, table_number, status, total, created_at, cashier_name, order_items(id)",
+      "id, order_number, order_type, table_number, status, total, amount_paid, payment_status, created_at, cashier_name, order_items(id)",
     )
     .order("created_at", { ascending: false })
     .limit(100);
@@ -91,6 +93,8 @@ async function OrdersContent({
     tableNumber: (row.table_number as string | null) ?? null,
     status: row.status as OrderStatus,
     total: Number(row.total ?? 0),
+    amountPaid: Number(row.amount_paid ?? row.total ?? 0),
+    paymentStatus: String(row.payment_status ?? "paid"),
     itemCount: Array.isArray(row.order_items) ? row.order_items.length : 0,
     cashierName: (row.cashier_name as string) || "Kasir",
     createdAt: row.created_at as string,
@@ -177,6 +181,17 @@ async function OrdersContent({
                         ? ` · Meja ${order.tableNumber}`
                         : ""}
                     </Badge>
+                    {order.paymentStatus !== "paid" &&
+                    order.status !== "cancelled" &&
+                    order.status !== "refunded" ? (
+                      <Badge className="bg-ios-orange/15 text-[#b25e00]">
+                        {order.paymentStatus === "unpaid"
+                          ? "Belum bayar"
+                          : "Dibayar sebagian"}{" "}
+                        · sisa{" "}
+                        {formatRupiah(Math.max(0, order.total - order.amountPaid))}
+                      </Badge>
+                    ) : null}
                   </div>
                   <p className="mt-1 text-[13px] text-ios-secondary">
                     {formatDateTime(order.createdAt)} · {order.itemCount} item

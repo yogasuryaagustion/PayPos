@@ -24,6 +24,27 @@ type StoreSettingsRow = {
   receipt_text?: unknown;
 };
 
+const QRIS_DATA_URL_RE = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
+
+/** Keeps only safe inline QRIS image data URLs from the database. */
+export function parseQrisImage(value: unknown): string | null {
+  if (typeof value !== "string" || value.length > 1_500_000) return null;
+  return QRIS_DATA_URL_RE.test(value) ? value : null;
+}
+
+/** Reads the uploaded QRIS image, if any. */
+export async function getStoreQrisImage(
+  client: SupabaseClient,
+): Promise<string | null> {
+  const { data } = await client
+    .from("store_settings")
+    .select("qris_image")
+    .eq("id", 1)
+    .maybeSingle();
+
+  return parseQrisImage((data as { qris_image?: unknown } | null)?.qris_image);
+}
+
 function clampRate(value: unknown) {
   const rate = Number(value ?? 0);
   if (!Number.isFinite(rate)) return 0;

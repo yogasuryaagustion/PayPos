@@ -4,6 +4,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
 import { updateOrderStatus } from "@/app/actions/pos";
+import { AddPaymentForm } from "@/components/pos/add-payment-form";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardDescription, CardTitle } from "@/components/ui/card";
@@ -15,12 +16,18 @@ import { requirePermission } from "@/lib/auth/session";
 import { formatRupiah, UUID_RE } from "@/lib/menu/format";
 import {
   formatDateTime,
+  isPaymentStatus,
   NEXT_STATUSES,
   ORDER_STATUS_BADGE,
   ORDER_STATUS_LABEL,
   ORDER_TYPE_LABEL,
+  PAYMENT_METHOD_LABEL,
+  PAYMENT_STATUS_BADGE,
+  PAYMENT_STATUS_LABEL,
+  type OrderPaymentMethod,
   type OrderStatus,
   type OrderType,
+  type PaymentStatus,
 } from "@/lib/pos/order";
 import { createClient } from "@/lib/supabase/server";
 
@@ -69,6 +76,17 @@ const NEXT_STATUS_LABEL: Record<OrderStatus, string> = {
 const AUDIT_ACTION_LABEL: Record<string, string> = {
   cancel: "Pembatalan",
   refund: "Refund",
+  discount: "Diskon",
+  payment: "Pembayaran",
+};
+
+type PaymentRow = {
+  id: string;
+  amount: number;
+  method: "cash" | "qris";
+  paidAt: string;
+  cashierName: string;
+  note: string | null;
 };
 
 type AuditLog = {
@@ -96,12 +114,12 @@ async function OrderDetailContent({
   if (!UUID_RE.test(id)) notFound();
 
   const supabase = await createClient();
-  const [{ data: order }, { data: itemsData }, { data: auditData }] =
+  const [{ data: order }, { data: itemsData }, { data: auditData }, { data: paymentData }] =
     await Promise.all([
       supabase
         .from("orders")
         .select(
-          "id, order_number, order_type, table_number, customer_name, notes, status, subtotal, service_amount, tax_amount, total, paid_amount, change_amount, payment_method, created_at, cashier_name",
+          "id, order_number, order_type, table_number, customer_name, notes, status, subtotal, service_amount, tax_amount, discount_amount, discount_type, voucher_code, discount_reason, discount_approved_by_name, total, paid_amount, change_amount, amount_paid, payment_status, payment_method, created_at, cashier_name",
         )
         .eq("id", id)
         .maybeSingle(),
@@ -117,6 +135,11 @@ async function OrderDetailContent({
         .select("id, action, amount, reason, actor_name, created_at")
         .eq("order_id", id)
         .order("created_at", { ascending: false }),
+      supabase
+        .from("order_payments")
+        .select("id, amount, payment_method, paid_at, cashier_name, note")
+        .eq("order_id", id)
+        .order("paid_at"),
     ]);
 
   if (!order) notFound();
@@ -148,9 +171,33 @@ async function OrderDetailContent({
     createdAt: row.created_at as string,
   }));
 
+  const payments: PaymentRow[] = (paymentData ?? []).map((row) => ({
+    id: row.id as string,
+    amount: Number(row.amount ?? 0),
+    method: row.payment_method === "qris" ? "qris" : "cash",
+    paidAt: row.paid_at as string,
+    cashierName: (row.cashier_name as string) || "Kasir",
+    note: (row.note as string | null) ?? null,
+  }));
+
   const status = order.status as OrderStatus;
   const orderType = order.order_type as OrderType;
-  const paymentMethod = order.payment_method === "qris" ? "qris" : "cash";
+  const totalAmount = Number(order.total ?? 0);
+  const amountPaid = Number(order.amount_paid ?? totalAmount);
+  const remaining = Math.max(0, totalAmount - amountPaid);
+  const paymentStatus: PaymentStatus = isPaymentStatus(order.payment_status)
+    ? order.payment_status
+    : amountPaid >= totalAmount
+      ? "paid"
+      : amountPaid > 0
+        ? "partial"
+        : "unpaid";
+  const paymentMethodKey: OrderPaymentMethod =
+    order.payment_method === "qris"
+      ? "qris"
+      : order.payment_method === "split"
+        ? "split"
+        : "cash";
   const nextStatuses = NEXT_STATUSES[status];
   const regularNextStatuses = nextStatuses.filter(
     (next) => next !== "cancelled",
@@ -160,6 +207,11 @@ async function OrderDetailContent({
   const canRefund =
     session.permissions.includes(PERMISSIONS.ordersRefund) &&
     status === "completed";
+  const canTakePayment =
+    session.permissions.includes(PERMISSIONS.paymentsManage) &&
+    status !== "cancelled" &&
+    status !== "refunded" &&
+    remaining > 0;
 
   const ok = typeof query.ok === "string" ? query.ok : null;
   const error = typeof query.error === "string" ? query.error : null;
@@ -184,6 +236,9 @@ async function OrderDetailContent({
             </h1>
             <Badge className={ORDER_STATUS_BADGE[status]}>
               {ORDER_STATUS_LABEL[status]}
+            </Badge>
+            <Badge className={PAYMENT_STATUS_BADGE[paymentStatus]}>
+              {PAYMENT_STATUS_LABEL[paymentStatus]}
             </Badge>
           </div>
           <p className="mt-1.5 text-[15px] text-ios-secondary">
@@ -367,29 +422,93 @@ async function OrderDetailContent({
               <dd>{formatRupiah(Number(order.tax_amount ?? 0))}</dd>
             </div>
           ) : null}
+          {Number(order.discount_amount ?? 0) > 0 ? (
+            <div className="flex justify-between text-[#14833b]">
+              <dt>
+                Diskon{" "}
+                {order.voucher_code
+                  ? `(voucher ${order.voucher_code as string})`
+                  : "(manual)"}
+                {order.discount_approved_by_name
+                  ? ` · disetujui ${order.discount_approved_by_name as string}`
+                  : ""}
+              </dt>
+              <dd className="font-semibold">
+                −{formatRupiah(Number(order.discount_amount ?? 0))}
+              </dd>
+            </div>
+          ) : null}
+          {order.discount_reason ? (
+            <p className="text-[12px] text-ios-secondary">
+              Keterangan diskon: {order.discount_reason as string}
+            </p>
+          ) : null}
           <div className="flex justify-between text-[18px] font-bold">
             <dt>Total</dt>
-            <dd>{formatRupiah(Number(order.total ?? 0))}</dd>
+            <dd>{formatRupiah(totalAmount)}</dd>
           </div>
-          {paymentMethod === "qris" ? (
+          <div className="space-y-2 border-t border-white/55 pt-3">
             <div className="flex justify-between">
-              <dt className="text-ios-secondary">QRIS</dt>
-              <dd>{formatRupiah(Number(order.total ?? 0))}</dd>
+              <dt className="text-ios-secondary">Metode pembayaran</dt>
+              <dd>{PAYMENT_METHOD_LABEL[paymentMethodKey]}</dd>
             </div>
-          ) : (
-            <>
-              <div className="flex justify-between">
-                <dt className="text-ios-secondary">Tunai</dt>
-                <dd>{formatRupiah(Number(order.paid_amount ?? 0))}</dd>
+            {payments.length > 0 ? (
+              <ul className="space-y-1.5 rounded-2xl bg-ios-fill px-3.5 py-3">
+                {payments.map((payment) => (
+                  <li
+                    key={payment.id}
+                    className="flex items-start justify-between gap-3 text-[13px]"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-semibold">
+                        {PAYMENT_METHOD_LABEL[payment.method]}
+                      </p>
+                      <p className="text-[12px] text-ios-secondary">
+                        {formatDateTime(payment.paidAt)} · {payment.cashierName}
+                        {payment.note ? ` · ${payment.note}` : ""}
+                      </p>
+                    </div>
+                    <span className="shrink-0 font-semibold">
+                      {formatRupiah(payment.amount)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            <div className="flex justify-between">
+              <dt className="text-ios-secondary">Total dibayar</dt>
+              <dd className="font-semibold">{formatRupiah(amountPaid)}</dd>
+            </div>
+            {remaining > 0 ? (
+              <div className="flex justify-between font-semibold text-[#b25e00]">
+                <dt>Sisa tagihan</dt>
+                <dd>{formatRupiah(remaining)}</dd>
               </div>
+            ) : null}
+            {Number(order.change_amount ?? 0) > 0 ? (
               <div className="flex justify-between">
-                <dt className="text-ios-secondary">Kembali</dt>
+                <dt className="text-ios-secondary">Total kembalian</dt>
                 <dd>{formatRupiah(Number(order.change_amount ?? 0))}</dd>
               </div>
-            </>
-          )}
+            ) : null}
+          </div>
         </dl>
       </Card>
+
+      {canTakePayment ? (
+        <Card>
+          <CardTitle>Catat pembayaran</CardTitle>
+          <CardDescription>
+            Sisa tagihan {formatRupiah(remaining)}. Catat pelunasan tunai atau
+            QRIS untuk pesanan ini.
+          </CardDescription>
+          <AddPaymentForm
+            key={`${order.id as string}-${remaining}`}
+            orderId={order.id as string}
+            remaining={remaining}
+          />
+        </Card>
+      ) : null}
 
       {order.customer_name || order.notes ? (
         <Card>
@@ -419,7 +538,8 @@ async function OrderDetailContent({
         <Card>
           <CardTitle>Jejak audit</CardTitle>
           <CardDescription>
-            Catatan pembatalan dan refund untuk pesanan ini.
+            Catatan pembatalan, refund, diskon, dan pembayaran untuk pesanan
+            ini.
           </CardDescription>
           <ul className="mt-4 divide-y divide-white/55">
             {auditLogs.map((log) => (
@@ -430,7 +550,11 @@ async function OrderDetailContent({
                       className={
                         log.action === "refund"
                           ? "bg-ios-purple/10 text-ios-purple"
-                          : "bg-ios-red/10 text-ios-red"
+                          : log.action === "payment"
+                            ? "bg-ios-blue-soft text-ios-blue"
+                            : log.action === "discount"
+                              ? "bg-ios-orange/15 text-[#b25e00]"
+                              : "bg-ios-red/10 text-ios-red"
                       }
                     >
                       {AUDIT_ACTION_LABEL[log.action] ?? log.action}
@@ -449,7 +573,7 @@ async function OrderDetailContent({
                   </span>
                 </div>
                 <p className="mt-1.5 text-[13px] text-ios-secondary">
-                  Alasan: {log.reason}
+                  Keterangan: {log.reason}
                 </p>
               </li>
             ))}

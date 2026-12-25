@@ -4,7 +4,7 @@ import { StoreSettingsForm } from "@/components/settings/store-settings-form";
 import { Card, CardDescription, CardTitle } from "@/components/ui/card";
 import { PERMISSIONS } from "@/lib/auth/permissions";
 import { requirePermission } from "@/lib/auth/session";
-import { getStoreSettings } from "@/lib/settings/store";
+import { getStoreQrisImage, getStoreSettings } from "@/lib/settings/store";
 import { createClient } from "@/lib/supabase/server";
 
 export const metadata: Metadata = {
@@ -22,7 +22,10 @@ export default function SettingsPage() {
 async function SettingsContent() {
   await requirePermission(PERMISSIONS.settingsManage);
   const supabase = await createClient();
-  const settings = await getStoreSettings(supabase);
+  const [settings, qrisImage] = await Promise.all([
+    getStoreSettings(supabase),
+    getStoreQrisImage(supabase),
+  ]);
 
   return (
     <div className="space-y-6">
@@ -31,13 +34,13 @@ async function SettingsContent() {
           Pengaturan toko
         </h1>
         <p className="mt-1.5 text-[15px] text-ios-secondary">
-          Atur nama toko, pajak, biaya layanan, dan teks struk untuk transaksi
-          baru.
+          Atur nama toko, pajak, biaya layanan, teks struk, dan gambar QRIS
+          untuk transaksi baru.
         </p>
       </header>
 
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_320px] lg:items-start">
-        <StoreSettingsForm settings={settings} />
+        <StoreSettingsForm settings={settings} qrisImage={qrisImage} />
 
         <Card>
           <CardTitle>Catatan</CardTitle>
@@ -52,6 +55,10 @@ async function SettingsContent() {
             <li>
               Pajak dan biaya layanan otomatis ditambahkan ke total tagihan di
               kasir.
+            </li>
+            <li>
+              Gambar QRIS toko tampil di layar kasir saat metode QRIS dipilih
+              dan di struk pesanan yang memiliki pembayaran QRIS.
             </li>
             <li>
               Hanya peran dengan izin kelola pengaturan yang dapat membuka

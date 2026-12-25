@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import Link from "next/link";
+import Image from "next/image";
 import { notFound } from "next/navigation";
 import { ArrowLeft, Plus } from "lucide-react";
 import { PrintButton } from "@/components/pos/print-button";
@@ -10,12 +11,17 @@ import { requirePermission } from "@/lib/auth/session";
 import { formatRupiah, UUID_RE } from "@/lib/menu/format";
 import {
   formatDateTime,
+  isPaymentStatus,
   ORDER_STATUS_LABEL,
   ORDER_TYPE_LABEL,
+  PAYMENT_METHOD_LABEL,
+  PAYMENT_STATUS_LABEL,
+  type OrderPaymentMethod,
   type OrderStatus,
   type OrderType,
+  type PaymentStatus,
 } from "@/lib/pos/order";
-import { getStoreSettings } from "@/lib/settings/store";
+import { getStoreQrisImage, getStoreSettings } from "@/lib/settings/store";
 import { createClient } from "@/lib/supabase/server";
 
 export const metadata: Metadata = {
@@ -68,12 +74,17 @@ async function ReceiptContent({
   if (!UUID_RE.test(id)) notFound();
 
   const supabase = await createClient();
-  const [{ data: order }, { data: itemsData }, storeSettings] =
-    await Promise.all([
+  const [
+    { data: order },
+    { data: itemsData },
+    storeSettings,
+    { data: paymentData },
+    qrisImage,
+  ] = await Promise.all([
       supabase
         .from("orders")
         .select(
-          "id, order_number, order_type, table_number, customer_name, notes, status, subtotal, service_amount, tax_amount, total, paid_amount, change_amount, created_at, cashier_name, payment_method",
+          "id, order_number, order_type, table_number, customer_name, notes, status, subtotal, service_amount, tax_amount, discount_amount, discount_type, voucher_code, total, paid_amount, change_amount, amount_paid, payment_status, created_at, cashier_name, payment_method",
         )
         .eq("id", id)
         .maybeSingle(),
@@ -85,6 +96,12 @@ async function ReceiptContent({
         .eq("order_id", id)
         .order("sort_order"),
       getStoreSettings(supabase),
+      supabase
+        .from("order_payments")
+        .select("id, amount, payment_method, paid_at, note")
+        .eq("order_id", id)
+        .order("paid_at"),
+      getStoreQrisImage(supabase),
     ]);
 
   if (!order) notFound();
@@ -108,10 +125,38 @@ async function ReceiptContent({
     })),
   }));
 
+  const payments: {
+    id: string;
+    amount: number;
+    method: "cash" | "qris";
+    note: string | null;
+  }[] = (paymentData ?? []).map((row) => ({
+    id: row.id as string,
+    amount: Number(row.amount ?? 0),
+    method: row.payment_method === "qris" ? "qris" : "cash",
+    note: (row.note as string | null) ?? null,
+  }));
+
   const orderType = order.order_type as OrderType;
   const status = order.status as OrderStatus;
-  const paymentMethod = order.payment_method === "qris" ? "qris" : "cash";
+  const totalAmount = Number(order.total ?? 0);
+  const amountPaid = Number(order.amount_paid ?? totalAmount);
+  const remaining = Math.max(0, totalAmount - amountPaid);
+  const paymentStatus: PaymentStatus = isPaymentStatus(order.payment_status)
+    ? order.payment_status
+    : amountPaid >= totalAmount
+      ? "paid"
+      : amountPaid > 0
+        ? "partial"
+        : "unpaid";
+  const paymentMethodKey: OrderPaymentMethod =
+    order.payment_method === "qris"
+      ? "qris"
+      : order.payment_method === "split"
+        ? "split"
+        : "cash";
   const isNew = query.baru === "1";
+  const hasQrisPayment = payments.some((payment) => payment.method === "qris");
 
   return (
     <div className="space-y-5">
@@ -127,7 +172,13 @@ async function ReceiptContent({
 
       <div className="print:hidden">
         <Flash
-          ok={isNew ? "Pesanan berhasil disimpan dan dibayar." : null}
+          ok={
+            isNew
+              ? remaining > 0
+                ? `Pesanan berhasil disimpan. Sisa tagihan Rp ${new Intl.NumberFormat("id-ID").format(remaining)}.`
+                : "Pesanan berhasil disimpan dan dibayar."
+              : null
+          }
           error={null}
         />
       </div>
@@ -183,8 +234,14 @@ async function ReceiptContent({
           </div>
           <div className="flex justify-between gap-2">
             <span>Pembayaran</span>
-            <span>{paymentMethod === "qris" ? "QRIS" : "Tunai"}</span>
+            <span>{PAYMENT_METHOD_LABEL[paymentMethodKey]}</span>
           </div>
+          {paymentStatus !== "paid" ? (
+            <div className="flex justify-between gap-2">
+              <span>Status bayar</span>
+              <span>{PAYMENT_STATUS_LABEL[paymentStatus]}</span>
+            </div>
+          ) : null}
           {orderType === "dine_in" && order.table_number ? (
             <div className="flex justify-between gap-2">
               <span>Meja</span>
@@ -254,28 +311,67 @@ async function ReceiptContent({
               <span>{formatRupiah(Number(order.tax_amount ?? 0))}</span>
             </div>
           ) : null}
+          {Number(order.discount_amount ?? 0) > 0 ? (
+            <div className="flex justify-between gap-2">
+              <span>
+                Diskon
+                {order.voucher_code ? ` (${order.voucher_code as string})` : ""}
+              </span>
+              <span>−{formatRupiah(Number(order.discount_amount ?? 0))}</span>
+            </div>
+          ) : null}
           <div className="flex justify-between gap-2 text-[15px] font-bold">
             <span>TOTAL</span>
-            <span>{formatRupiah(Number(order.total ?? 0))}</span>
+            <span>{formatRupiah(totalAmount)}</span>
           </div>
-          {paymentMethod === "qris" ? (
-            <div className="flex justify-between gap-2">
-              <span>QRIS</span>
-              <span>{formatRupiah(Number(order.total ?? 0))}</span>
+          {payments.map((payment) => (
+            <div key={payment.id} className="flex justify-between gap-2">
+              <span>
+                {PAYMENT_METHOD_LABEL[payment.method]}
+                {payment.note ? ` · ${payment.note}` : ""}
+              </span>
+              <span>{formatRupiah(payment.amount)}</span>
             </div>
-          ) : (
+          ))}
+          {remaining > 0 ? (
             <>
               <div className="flex justify-between gap-2">
-                <span>Tunai</span>
-                <span>{formatRupiah(Number(order.paid_amount ?? 0))}</span>
+                <span>Dibayar</span>
+                <span>{formatRupiah(amountPaid)}</span>
               </div>
-              <div className="flex justify-between gap-2">
-                <span>Kembali</span>
-                <span>{formatRupiah(Number(order.change_amount ?? 0))}</span>
+              <div className="flex justify-between gap-2 font-semibold">
+                <span>Sisa tagihan</span>
+                <span>{formatRupiah(remaining)}</span>
               </div>
             </>
-          )}
+          ) : null}
+          {Number(order.change_amount ?? 0) > 0 ? (
+            <div className="flex justify-between gap-2">
+              <span>Kembali</span>
+              <span>{formatRupiah(Number(order.change_amount ?? 0))}</span>
+            </div>
+          ) : null}
         </div>
+
+        {qrisImage && hasQrisPayment ? (
+          <>
+            <div className="my-3 border-t border-dashed border-ios-label/40" />
+            <div className="text-center">
+              <p className="text-[12px] font-semibold">Pembayaran QRIS</p>
+              <Image
+                src={qrisImage}
+                alt="Kode QRIS toko"
+                width={180}
+                height={180}
+                unoptimized
+                className="mx-auto mt-2 h-auto w-[150px] rounded-lg bg-white object-contain"
+              />
+              <p className="mt-1 text-[11px] text-ios-secondary">
+                Pindai kode QRIS ini untuk pembayaran
+              </p>
+            </div>
+          </>
+        ) : null}
 
         {order.notes ? (
           <>
@@ -287,7 +383,12 @@ async function ReceiptContent({
         <div className="my-3 border-t border-dashed border-ios-label/40" />
 
         <div className="text-center text-[12px]">
-          <p>Status: {ORDER_STATUS_LABEL[status]}</p>
+          <p>
+            Status: {ORDER_STATUS_LABEL[status]}
+            {paymentStatus !== "paid"
+              ? ` · ${PAYMENT_STATUS_LABEL[paymentStatus]}`
+              : ""}
+          </p>
           {storeSettings.receiptText ? (
             <p className="mt-2 whitespace-pre-line">
               {storeSettings.receiptText}

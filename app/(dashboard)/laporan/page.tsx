@@ -9,6 +9,7 @@ import { PERMISSIONS } from "@/lib/auth/permissions";
 import { requirePermission } from "@/lib/auth/session";
 import { cn } from "@/lib/cn";
 import { formatRupiah, UUID_RE } from "@/lib/menu/format";
+import { summarizeCashMovements } from "@/lib/pos/cash";
 import { formatDateTime } from "@/lib/pos/order";
 import {
   addDays,
@@ -37,6 +38,8 @@ export default function ReportsPage({
 type OrderRow = {
   id: string;
   total: number;
+  discountAmount: number;
+  amountPaid: number;
   status: string;
   paymentMethod: "cash" | "qris";
   createdAt: string;
@@ -45,6 +48,7 @@ type OrderRow = {
 
 type OrderItemRow = {
   orderId: string;
+  productId: string | null;
   productName: string;
   itemType: "food" | "drink";
   quantity: number;
@@ -58,10 +62,23 @@ type SessionData = {
   closedAt: string | null;
   openingCash: number;
   cashSales: number;
+  qrisSales: number;
+  cashIn: number;
+  cashOut: number;
+  deposit: number;
   expected: number;
   closingCash: number | null;
   difference: number | null;
   status: "open" | "closed";
+};
+
+type MarginRow = {
+  name: string;
+  itemType: "food" | "drink";
+  quantity: number;
+  revenue: number;
+  hpp: number;
+  hasRecipe: boolean;
 };
 
 function jakartaDayKey(value: string) {
@@ -111,7 +128,7 @@ async function ReportsContent({
     supabase
       .from("orders")
       .select(
-        "id, total, status, payment_method, created_at, cash_session_id",
+        "id, total, discount_amount, amount_paid, status, payment_method, created_at, cash_session_id",
       )
       .gte("created_at", startIso)
       .lte("created_at", endIso)
@@ -131,6 +148,8 @@ async function ReportsContent({
   const orders: OrderRow[] = (ordersData ?? []).map((row) => ({
     id: row.id as string,
     total: Number(row.total ?? 0),
+    discountAmount: Number(row.discount_amount ?? 0),
+    amountPaid: Number(row.amount_paid ?? row.total ?? 0),
     status: String(row.status ?? ""),
     paymentMethod: row.payment_method === "qris" ? "qris" : "cash",
     createdAt: row.created_at as string,
@@ -155,26 +174,101 @@ async function ReportsContent({
   for (let i = 0; i < validOrderIds.length; i += 100) {
     chunks.push(validOrderIds.slice(i, i + 100));
   }
-  const itemResults = await Promise.all(
-    chunks.map((chunk) =>
-      supabase
-        .from("order_items")
-        .select(
-          "order_id, product_name, item_type, quantity, line_total",
-        )
-        .in("order_id", chunk),
+  const sessionIds = (sessionsData ?? [])
+    .map((row) => row.id as string)
+    .filter((id) => UUID_RE.test(id));
+
+  const [
+    itemResults,
+    paymentResults,
+    { data: recipeData },
+    { data: inventoryData },
+    { data: cashMovementsData },
+  ] = await Promise.all([
+    Promise.all(
+      chunks.map((chunk) =>
+        supabase
+          .from("order_items")
+          .select(
+            "order_id, product_id, product_name, item_type, quantity, line_total",
+          )
+          .in("order_id", chunk),
+      ),
     ),
-  );
+    Promise.all(
+      chunks.map((chunk) =>
+        supabase
+          .from("order_payments")
+          .select("order_id, amount, payment_method")
+          .in("order_id", chunk),
+      ),
+    ),
+    supabase
+      .from("product_recipe_items")
+      .select("product_id, inventory_item_id, quantity"),
+    supabase.from("inventory_items").select("id, unit_cost"),
+    sessionIds.length > 0
+      ? supabase
+          .from("cash_movements")
+          .select("cash_session_id, movement_type, amount")
+          .in("cash_session_id", sessionIds)
+      : Promise.resolve({ data: [] }),
+  ]);
 
   const orderItems: OrderItemRow[] = itemResults.flatMap(({ data }) =>
     (data ?? []).map((row) => ({
       orderId: row.order_id as string,
+      productId: (row.product_id as string | null) ?? null,
       productName: String(row.product_name ?? "Produk"),
       itemType: row.item_type === "drink" ? "drink" : "food",
       quantity: Number(row.quantity ?? 0),
       lineTotal: Number(row.line_total ?? 0),
     })),
   );
+
+  const paymentByOrder = new Map<string, { cash: number; qris: number }>();
+  for (const result of paymentResults) {
+    for (const row of result.data ?? []) {
+      const orderId = row.order_id as string;
+      const entry = paymentByOrder.get(orderId) ?? { cash: 0, qris: 0 };
+      const amount = Number(row.amount ?? 0);
+      if (row.payment_method === "qris") entry.qris += amount;
+      else entry.cash += amount;
+      paymentByOrder.set(orderId, entry);
+    }
+  }
+
+  const costByInventory = new Map(
+    (inventoryData ?? []).map((row) => [
+      row.id as string,
+      Number(row.unit_cost ?? 0),
+    ]),
+  );
+  const recipeByProduct = new Map<
+    string,
+    { inventoryItemId: string; quantity: number }[]
+  >();
+  for (const row of recipeData ?? []) {
+    const productId = row.product_id as string;
+    const list = recipeByProduct.get(productId) ?? [];
+    list.push({
+      inventoryItemId: row.inventory_item_id as string,
+      quantity: Number(row.quantity ?? 0),
+    });
+    recipeByProduct.set(productId, list);
+  }
+  const hppForProduct = (productId: string | null) => {
+    if (!productId) return { cost: 0, hasRecipe: false };
+    const recipe = recipeByProduct.get(productId) ?? [];
+    if (recipe.length === 0) return { cost: 0, hasRecipe: false };
+    const cost = recipe.reduce(
+      (sum, row) =>
+        sum +
+        Math.round(row.quantity * (costByInventory.get(row.inventoryItemId) ?? 0)),
+      0,
+    );
+    return { cost, hasRecipe: true };
+  };
 
   const netSales = validOrders.reduce((sum, order) => sum + order.total, 0);
   const cancelledTotal = cancelledOrders.reduce(
@@ -185,15 +279,33 @@ async function ReportsContent({
     (sum, order) => sum + order.total,
     0,
   );
-  const cashSales = validOrders
-    .filter((order) => order.paymentMethod === "cash")
-    .reduce((sum, order) => sum + order.total, 0);
-  const qrisSales = validOrders
-    .filter((order) => order.paymentMethod === "qris")
-    .reduce((sum, order) => sum + order.total, 0);
+  let cashSales = 0;
+  let qrisSales = 0;
+  for (const order of validOrders) {
+    const payment = paymentByOrder.get(order.id);
+    if (payment) {
+      cashSales += payment.cash;
+      qrisSales += payment.qris;
+    } else {
+      const paid = Math.min(order.amountPaid, order.total);
+      if (order.paymentMethod === "qris") qrisSales += paid;
+      else cashSales += paid;
+    }
+  }
   const orderCount = validOrders.length;
   const averagePerOrder = orderCount > 0 ? Math.round(netSales / orderCount) : 0;
   const itemsSold = orderItems.reduce((sum, item) => sum + item.quantity, 0);
+  const discountTotal = validOrders.reduce(
+    (sum, order) => sum + order.discountAmount,
+    0,
+  );
+  const receivableTotal = validOrders.reduce(
+    (sum, order) => sum + Math.max(0, order.total - order.amountPaid),
+    0,
+  );
+  const receivableCount = validOrders.filter(
+    (order) => order.amountPaid < order.total,
+  ).length;
 
   // Daily sales chart.
   const dailyTotals = new Map<string, number>();
@@ -213,11 +325,12 @@ async function ReportsContent({
   const maxDaily = Math.max(1, ...chartData.map((entry) => entry.total));
   const labelEvery = Math.max(1, Math.ceil(chartData.length / 6));
 
-  // Top products.
+  // Top products and margin per menu.
   const productMap = new Map<
     string,
     { name: string; itemType: "food" | "drink"; quantity: number; revenue: number }
   >();
+  const marginMap = new Map<string, MarginRow>();
   let foodRevenue = 0;
   let drinkRevenue = 0;
   let foodQuantity = 0;
@@ -232,6 +345,22 @@ async function ReportsContent({
     entry.quantity += item.quantity;
     entry.revenue += item.lineTotal;
     productMap.set(item.productName, entry);
+
+    const hpp = hppForProduct(item.productId);
+    const marginEntry = marginMap.get(item.productName) ?? {
+      name: item.productName,
+      itemType: item.itemType,
+      quantity: 0,
+      revenue: 0,
+      hpp: 0,
+      hasRecipe: true,
+    };
+    marginEntry.quantity += item.quantity;
+    marginEntry.revenue += item.lineTotal;
+    marginEntry.hpp += Math.round(hpp.cost * item.quantity);
+    if (!hpp.hasRecipe) marginEntry.hasRecipe = false;
+    marginMap.set(item.productName, marginEntry);
+
     if (item.itemType === "drink") {
       drinkRevenue += item.lineTotal;
       drinkQuantity += item.quantity;
@@ -243,21 +372,95 @@ async function ReportsContent({
   const topProducts = Array.from(productMap.values())
     .sort((a, b) => b.revenue - a.revenue)
     .slice(0, 8);
+  const marginEntries = Array.from(marginMap.values()).sort(
+    (a, b) => b.revenue - a.revenue,
+  );
+  const marginRows = marginEntries.map((entry) => {
+    const margin = entry.revenue - entry.hpp;
+    return {
+      ...entry,
+      margin,
+      marginPercent:
+        entry.revenue > 0 ? Math.round((margin / entry.revenue) * 1000) / 10 : 0,
+    };
+  });
+  const totalHpp = marginEntries.reduce((sum, entry) => sum + entry.hpp, 0);
+  const itemRevenue = marginEntries.reduce((sum, entry) => sum + entry.revenue, 0);
+  const grossMargin = itemRevenue - totalHpp;
+
+  // Busy hours (Asia/Jakarta).
+  const hourBuckets = Array.from({ length: 24 }, (_, hour) => ({
+    hour,
+    orders: 0,
+    revenue: 0,
+  }));
+  const hourFormatter = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Jakarta",
+    hour: "2-digit",
+    hourCycle: "h23",
+  });
+  for (const order of validOrders) {
+    const parsedHour = Number(hourFormatter.format(new Date(order.createdAt)));
+    const bucket = hourBuckets[Number.isFinite(parsedHour) ? parsedHour % 24 : 0];
+    bucket.orders += 1;
+    bucket.revenue += order.total;
+  }
+  const hasHourlySales = hourBuckets.some((bucket) => bucket.orders > 0);
+  const peakHour = hourBuckets.reduce((best, bucket) =>
+    bucket.revenue > best.revenue ? bucket : best,
+  );
+  const maxHourly = Math.max(1, ...hourBuckets.map((bucket) => bucket.revenue));
 
   // Cash session reconciliation.
   const sessionCashSales = new Map<string, number>();
+  const sessionQrisSales = new Map<string, number>();
   for (const order of validOrders) {
-    if (!order.cashSessionId || order.paymentMethod === "qris") continue;
-    sessionCashSales.set(
-      order.cashSessionId,
-      (sessionCashSales.get(order.cashSessionId) ?? 0) + order.total,
-    );
+    if (!order.cashSessionId) continue;
+    const payment = paymentByOrder.get(order.id);
+    const paid = Math.min(order.amountPaid, order.total);
+    const cashPart = payment
+      ? payment.cash
+      : order.paymentMethod === "qris"
+        ? 0
+        : paid;
+    const qrisPart = payment
+      ? payment.qris
+      : order.paymentMethod === "qris"
+        ? paid
+        : 0;
+    if (cashPart > 0) {
+      sessionCashSales.set(
+        order.cashSessionId,
+        (sessionCashSales.get(order.cashSessionId) ?? 0) + cashPart,
+      );
+    }
+    if (qrisPart > 0) {
+      sessionQrisSales.set(
+        order.cashSessionId,
+        (sessionQrisSales.get(order.cashSessionId) ?? 0) + qrisPart,
+      );
+    }
+  }
+  const movementsBySession = new Map<
+    string,
+    { movement_type: string; amount: number }[]
+  >();
+  for (const row of cashMovementsData ?? []) {
+    const sessionId = row.cash_session_id as string;
+    const list = movementsBySession.get(sessionId) ?? [];
+    list.push({
+      movement_type: String(row.movement_type ?? ""),
+      amount: Number(row.amount ?? 0),
+    });
+    movementsBySession.set(sessionId, list);
   }
   const sessions: SessionData[] = (sessionsData ?? []).map((row) => {
     const id = row.id as string;
     const openingCash = Number(row.opening_cash ?? 0);
     const cash = sessionCashSales.get(id) ?? 0;
-    const expected = openingCash + cash;
+    const qris = sessionQrisSales.get(id) ?? 0;
+    const movement = summarizeCashMovements(movementsBySession.get(id) ?? []);
+    const expected = openingCash + cash + movement.net;
     const closingCash =
       row.closing_cash === null || row.closing_cash === undefined
         ? null
@@ -271,6 +474,10 @@ async function ReportsContent({
       closedAt: (row.closed_at as string | null) ?? null,
       openingCash,
       cashSales: cash,
+      qrisSales: qris,
+      cashIn: movement.cashIn,
+      cashOut: movement.cashOut,
+      deposit: movement.deposit,
       expected,
       closingCash,
       difference:
@@ -376,6 +583,25 @@ async function ReportsContent({
             Rentang: {formatDateLabel(from)} – {formatDateLabel(to)}
           </span>
         </div>
+        <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-white/55 pt-4">
+          <span className="text-[13px] font-medium text-ios-secondary">
+            Ekspor CSV (bisa dibuka di Excel):
+          </span>
+          {[
+            { jenis: "pesanan", label: "Pesanan" },
+            { jenis: "item", label: "Item & margin" },
+            { jenis: "sesi", label: "Sesi kas" },
+          ].map((option) => (
+            <a
+              key={option.jenis}
+              href={`/laporan/ekspor?jenis=${option.jenis}&dari=${from}&sampai=${to}`}
+              download
+              className="inline-flex h-9 items-center rounded-full border border-white/85 bg-white/55 px-4 text-[13px] font-semibold text-ios-label shadow-[0_8px_18px_-12px_rgba(60,80,150,0.45)] transition hover:bg-white/80"
+            >
+              {option.label}
+            </a>
+          ))}
+        </div>
       </Card>
 
       <section className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
@@ -459,7 +685,8 @@ async function ReportsContent({
         <Card className="lg:col-span-2">
           <CardTitle>Metode pembayaran</CardTitle>
           <CardDescription>
-            Kontribusi tunai dan QRIS terhadap penjualan bersih.
+            Pembayaran tunai dan QRIS yang tercatat, termasuk split dan
+            pembayaran bertahap.
           </CardDescription>
 
           <div className="mt-5 space-y-4">
@@ -511,6 +738,60 @@ async function ReportsContent({
           </div>
         </Card>
       </div>
+
+      <Card>
+        <CardTitle>Analisis jam sibuk</CardTitle>
+        <CardDescription>
+          Jumlah pesanan dan penjualan per jam dalam waktu Jakarta (WIB).
+          Arahkan kursor ke batang untuk melihat detail tiap jam.
+        </CardDescription>
+        {hasHourlySales ? (
+          <>
+            <div className="mt-5 flex items-end gap-1">
+              {hourBuckets.map((bucket) => {
+                const height =
+                  bucket.revenue > 0
+                    ? Math.max(3, Math.round((bucket.revenue / maxHourly) * 100))
+                    : 2;
+                return (
+                  <div
+                    key={bucket.hour}
+                    className="flex min-w-0 flex-1 flex-col items-center gap-1"
+                    title={`${String(bucket.hour).padStart(2, "0")}:00 · ${bucket.orders} pesanan · ${formatRupiah(bucket.revenue)}`}
+                  >
+                    <div className="flex h-28 w-full items-end">
+                      <div
+                        className={cn(
+                          "w-full rounded-t-[3px]",
+                          bucket.revenue > 0
+                            ? "bg-gradient-to-b from-[#3ddc74] to-[#1f9d48]"
+                            : "bg-white/55",
+                        )}
+                        style={{ height: `${height}%` }}
+                      />
+                    </div>
+                    <span className="h-3 w-full text-center text-[9px] text-ios-gray">
+                      {bucket.hour % 3 === 0 ? bucket.hour : ""}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+            <p className="mt-3 rounded-2xl bg-ios-fill px-4 py-3 text-[13px] text-ios-secondary">
+              Jam tersibuk:{" "}
+              <span className="font-semibold text-ios-label">
+                {String(peakHour.hour).padStart(2, "0")}:00–
+                {String((peakHour.hour + 1) % 24).padStart(2, "0")}:00
+              </span>{" "}
+              · {peakHour.orders} pesanan · {formatRupiah(peakHour.revenue)}.
+            </p>
+          </>
+        ) : (
+          <p className="mt-5 rounded-2xl border border-white/60 bg-white/25 px-4 py-8 text-center text-[13px] text-ios-secondary">
+            Belum ada pesanan pada rentang ini.
+          </p>
+        )}
+      </Card>
 
       <div className="grid gap-4 lg:grid-cols-5">
         <Card className="lg:col-span-3">
@@ -570,6 +851,30 @@ async function ReportsContent({
               <dd>{formatRupiah(qrisSales)}</dd>
             </div>
             <div className="flex justify-between gap-2">
+              <dt className="text-ios-secondary">Total diskon diberikan</dt>
+              <dd>{formatRupiah(discountTotal)}</dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-ios-secondary">
+                Piutang / sisa bayar ({receivableCount} pesanan)
+              </dt>
+              <dd
+                className={cn(
+                  receivableTotal > 0 ? "font-semibold text-[#b25e00]" : undefined,
+                )}
+              >
+                {formatRupiah(receivableTotal)}
+              </dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-ios-secondary">Total HPP item (estimasi)</dt>
+              <dd>{formatRupiah(totalHpp)}</dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-ios-secondary">Margin kotor item (estimasi)</dt>
+              <dd>{formatRupiah(grossMargin)}</dd>
+            </div>
+            <div className="flex justify-between gap-2">
               <dt className="text-ios-secondary">Nilai pesanan dibatalkan</dt>
               <dd>{formatRupiah(cancelledTotal)}</dd>
             </div>
@@ -609,17 +914,93 @@ async function ReportsContent({
           </dl>
           <p className="mt-3 text-[12px] leading-relaxed text-ios-secondary">
             {closedSessions.length} sesi kas ditutup pada rentang ini. Selisih
-            dihitung dari uang fisik dikurangi modal awal dan penjualan tunai
-            sesi.
+            dihitung dari uang fisik dikurangi modal awal, penjualan tunai, kas
+            masuk, kas keluar, dan setoran sesi.
           </p>
         </Card>
       </div>
 
       <Card className="p-0">
         <div className="px-5 pt-5 pb-4">
+          <CardTitle>Margin per menu</CardTitle>
+          <CardDescription>
+            Estimasi dari resep × HPP bahan. Pendapatan item dihitung sebelum
+            diskon pesanan. Menu tanpa resep ditandai agar HPP-nya dilengkapi.
+          </CardDescription>
+        </div>
+        <div className="overflow-x-auto border-t border-white/55">
+          <table className="w-full min-w-[720px] text-left text-[13px]">
+            <thead>
+              <tr className="border-b border-white/55 text-[12px] text-ios-secondary">
+                <th className="px-5 py-3 font-medium">Menu</th>
+                <th className="px-4 py-3 text-right font-medium">Terjual</th>
+                <th className="px-4 py-3 text-right font-medium">Pendapatan</th>
+                <th className="px-4 py-3 text-right font-medium">HPP</th>
+                <th className="px-4 py-3 text-right font-medium">Margin</th>
+                <th className="px-5 py-3 text-right font-medium">Margin %</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-white/50">
+              {marginRows.slice(0, 15).map((row) => (
+                <tr key={row.name}>
+                  <td className="px-5 py-3">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-semibold">{row.name}</span>
+                      {!row.hasRecipe ? (
+                        <Badge className="bg-ios-orange/15 text-[#b25e00]">
+                          Resep belum ada
+                        </Badge>
+                      ) : null}
+                    </div>
+                    <p className="mt-0.5 text-[12px] text-ios-secondary">
+                      {row.itemType === "drink" ? "Minuman" : "Makanan"}
+                    </p>
+                  </td>
+                  <td className="px-4 py-3 text-right">{row.quantity}</td>
+                  <td className="px-4 py-3 text-right">
+                    {formatRupiah(row.revenue)}
+                  </td>
+                  <td className="px-4 py-3 text-right">{formatRupiah(row.hpp)}</td>
+                  <td
+                    className={cn(
+                      "px-4 py-3 text-right font-semibold",
+                      row.margin >= 0 ? "text-[#1f8f3f]" : "text-ios-red",
+                    )}
+                  >
+                    {formatRupiah(row.margin)}
+                  </td>
+                  <td className="px-5 py-3 text-right">
+                    {row.marginPercent.toLocaleString("id-ID")}%
+                  </td>
+                </tr>
+              ))}
+              {marginRows.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={6}
+                    className="px-5 py-8 text-center text-[14px] text-ios-secondary"
+                  >
+                    Belum ada item terjual pada rentang ini.
+                  </td>
+                </tr>
+              ) : null}
+            </tbody>
+          </table>
+        </div>
+        {marginRows.length > 15 ? (
+          <p className="border-t border-white/55 px-5 py-3 text-[12px] text-ios-secondary">
+            Menampilkan 15 menu dengan pendapatan teratas dari {marginRows.length}{" "}
+            menu. Unduh ekspor item untuk daftar lengkap.
+          </p>
+        ) : null}
+      </Card>
+
+      <Card className="p-0">
+        <div className="px-5 pt-5 pb-4">
           <CardTitle>Rekonsiliasi sesi kas</CardTitle>
           <CardDescription>
-            {sessions.length} sesi kas dibuka pada rentang ini.
+            {sessions.length} sesi kas dibuka pada rentang ini. Uang seharusnya
+            menghitung penjualan tunai dan pergerakan kas.
           </CardDescription>
         </div>
         <ul className="divide-y divide-white/55 border-t border-white/55">
@@ -658,7 +1039,7 @@ async function ReportsContent({
                   )}
                 </div>
 
-                <dl className="grid grid-cols-2 gap-2 text-[13px] sm:grid-cols-5">
+                <dl className="grid grid-cols-2 gap-2 text-[13px] sm:grid-cols-3 lg:grid-cols-6">
                   <div>
                     <dt className="text-ios-secondary">Modal awal</dt>
                     <dd className="font-medium">
@@ -669,6 +1050,30 @@ async function ReportsContent({
                     <dt className="text-ios-secondary">Penjualan tunai</dt>
                     <dd className="font-medium">
                       {formatRupiah(session.cashSales)}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-ios-secondary">Penjualan QRIS</dt>
+                    <dd className="font-medium">
+                      {formatRupiah(session.qrisSales)}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-ios-secondary">Kas masuk</dt>
+                    <dd className="font-medium">
+                      {formatRupiah(session.cashIn)}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-ios-secondary">Kas keluar</dt>
+                    <dd className="font-medium">
+                      {formatRupiah(session.cashOut)}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-ios-secondary">Setoran</dt>
+                    <dd className="font-medium">
+                      {formatRupiah(session.deposit)}
                     </dd>
                   </div>
                   <div>

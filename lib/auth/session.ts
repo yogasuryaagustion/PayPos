@@ -11,6 +11,7 @@ export type SessionProfile = {
   email: string | null;
   avatar_url: string | null;
   is_active: boolean;
+  must_change_password: boolean;
 };
 
 export type Session = {
@@ -18,13 +19,14 @@ export type Session = {
   profile: SessionProfile;
   roles: string[];
   permissions: string[];
+  mustChangePassword: boolean;
 };
 
 /**
  * Reads the signed-in user, profile, roles and permissions.
  * Returns null when there is no valid, active session.
  */
-export async function getSession(): Promise<Session | null> {
+async function readSession(): Promise<Session | null> {
   // Supabase reads the clock while checking the token. Defer to request time
   // so it never runs during prerendering.
   await io();
@@ -38,7 +40,9 @@ export async function getSession(): Promise<Session | null> {
   const [{ data: profile }, { data: access }] = await Promise.all([
     supabase
       .from("profiles")
-      .select("id, full_name, email, avatar_url, is_active")
+      .select(
+        "id, full_name, email, avatar_url, is_active, must_change_password",
+      )
       .eq("id", user.id)
       .maybeSingle(),
     supabase.rpc("get_my_access"),
@@ -56,11 +60,37 @@ export async function getSession(): Promise<Session | null> {
     profile,
     roles: parsed.roles ?? [],
     permissions: parsed.permissions ?? [],
+    mustChangePassword: Boolean(profile.must_change_password),
   };
 }
 
+/**
+ * Session for normal app pages and actions.
+ * Users who must change their password get no session, so every protected
+ * page and server action rejects them until the password is changed.
+ */
+export async function getSession(): Promise<Session | null> {
+  const session = await readSession();
+  if (session?.mustChangePassword) return null;
+  return session;
+}
+
+/**
+ * Session for the password-change page and action only.
+ */
+export async function getSessionForPasswordChange(): Promise<Session | null> {
+  return readSession();
+}
+
 export async function requireSession(): Promise<Session> {
-  const session = await getSession();
+  const session = await readSession();
+  if (!session) redirect("/login");
+  if (session.mustChangePassword) redirect("/ganti-sandi");
+  return session;
+}
+
+export async function requirePasswordSession(): Promise<Session> {
+  const session = await readSession();
   if (!session) redirect("/login");
   return session;
 }

@@ -49,6 +49,7 @@ if (listError) {
 let user = list.users.find(
   (u) => u.email?.toLowerCase() === email.toLowerCase(),
 );
+let created = false;
 
 if (!user) {
   const { data, error } = await supabase.auth.admin.createUser({
@@ -62,6 +63,7 @@ if (!user) {
     process.exit(1);
   }
   user = data.user;
+  created = true;
   console.log("Created admin user:", email);
 } else {
   console.log("Admin user already exists:", email);
@@ -86,4 +88,19 @@ if (removeError) {
   process.exit(1);
 }
 
-console.log("Admin account is ready.");
+if (created) {
+  const { error: flagError } = await supabase
+    .from("profiles")
+    .update({ must_change_password: true })
+    .eq("id", user.id);
+  if (flagError) {
+    console.error("set password change flag failed:", flagError.message);
+    process.exit(1);
+  }
+}
+
+console.log(
+  created
+    ? "Admin account is ready. Change the password on first sign-in."
+    : "Admin account is ready.",
+);

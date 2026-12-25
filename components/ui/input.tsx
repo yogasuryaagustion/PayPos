@@ -35,10 +35,12 @@ export function Textarea({
 export function Field({
   label,
   htmlFor,
+  hint,
   children,
 }: {
   label: string;
   htmlFor: string;
+  hint?: string;
   children: React.ReactNode;
 }) {
   return (
@@ -50,6 +52,9 @@ export function Field({
         {label}
       </label>
       {children}
+      {hint ? (
+        <p className="text-[12px] leading-snug text-ios-gray">{hint}</p>
+      ) : null}
     </div>
   );
 }

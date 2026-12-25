@@ -22,7 +22,8 @@ export function CreateInventoryItemForm() {
           Tambah bahan baku
         </h2>
         <p className="mt-1 text-[13px] text-ios-secondary">
-          Isi nama, satuan, stok awal, dan batas minimum stok.
+          Isi nama, satuan, stok awal, batas minimum stok, dan harga per satuan
+          untuk menghitung margin.
         </p>
       </div>
 
@@ -64,6 +65,19 @@ export function CreateInventoryItemForm() {
             id="inventory-min-stock"
             name="minStock"
             inputMode="decimal"
+            placeholder="0"
+            autoComplete="off"
+          />
+        </Field>
+        <Field
+          label="Harga per satuan (Rp)"
+          htmlFor="inventory-unit-cost"
+          hint="Contoh: beras per gram Rp 12 diisi 12. Dipakai untuk HPP dan margin."
+        >
+          <Input
+            id="inventory-unit-cost"
+            name="unitCost"
+            inputMode="numeric"
             placeholder="0"
             autoComplete="off"
           />

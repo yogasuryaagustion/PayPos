@@ -36,7 +36,9 @@ async function UsersContent({
     await Promise.all([
       supabase
         .from("profiles")
-        .select("id, full_name, email, is_active, created_at")
+        .select(
+          "id, full_name, email, is_active, must_change_password, created_at",
+        )
         .order("created_at", { ascending: true }),
       supabase.from("roles").select("id, name, description").order("id"),
       supabase.from("user_roles").select("user_id, role_id"),
@@ -63,6 +65,7 @@ async function UsersContent({
     isActive: Boolean(profile.is_active),
     roleId: roleByUser.get(profile.id as string) ?? null,
     isSelf: profile.id === session.profile.id,
+    mustChangePassword: Boolean(profile.must_change_password),
   }));
 
   const ok = typeof params.ok === "string" ? params.ok : null;

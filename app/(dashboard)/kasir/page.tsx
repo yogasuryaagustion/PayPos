@@ -8,7 +8,7 @@ import { Flash } from "@/components/ui/flash";
 import { PERMISSIONS } from "@/lib/auth/permissions";
 import { requirePermission } from "@/lib/auth/session";
 import { formatDateTime } from "@/lib/pos/order";
-import { getStoreSettings } from "@/lib/settings/store";
+import { getStoreQrisImage, getStoreSettings } from "@/lib/settings/store";
 import type {
   PosCategory,
   PosModifierGroup,
@@ -49,6 +49,7 @@ async function KasirContent({
     { data: modifiersData },
     { data: linksData },
     storeSettings,
+    qrisImage,
   ] = await Promise.all([
     supabase
       .from("cash_sessions")
@@ -87,6 +88,7 @@ async function KasirContent({
       .order("name"),
     supabase.from("product_modifier_groups").select("product_id, group_id"),
     getStoreSettings(supabase),
+    getStoreQrisImage(supabase),
   ]);
 
   const categories: PosCategory[] = (categoriesData ?? []).map((row) => ({
@@ -173,7 +175,8 @@ async function KasirContent({
             Kasir
           </h1>
           <p className="mt-1.5 text-[15px] text-ios-secondary">
-            Pilih menu, atur keranjang, lalu proses pembayaran tunai.
+            Pilih menu, atur keranjang, lalu proses pembayaran tunai, QRIS,
+            split, atau bayar sebagian.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -217,6 +220,10 @@ async function KasirContent({
               taxRate: storeSettings.taxRate,
               serviceRate: storeSettings.serviceRate,
             }}
+            canApproveDiscounts={session.permissions.includes(
+              PERMISSIONS.discountsApprove,
+            )}
+            qrisImage={qrisImage}
           />
         </>
       ) : (

@@ -25,13 +25,36 @@ export const metadata: Metadata = {
 const ACTION_LABEL: Record<string, string> = {
   cancel: "Pembatalan",
   refund: "Refund",
+  menu: "Menu",
+  price: "Harga",
+  stock: "Stok",
+  cash: "Kas",
+  discount: "Diskon",
+  voucher: "Voucher",
+  payment: "Pembayaran",
+  user: "Pengguna",
+  settings: "Pengaturan",
+};
+
+const ACTION_BADGE: Record<string, string> = {
+  cancel: "bg-ios-red/10 text-ios-red",
+  refund: "bg-ios-purple/10 text-ios-purple",
+  menu: "bg-ios-blue-soft text-ios-blue",
+  price: "bg-ios-orange/15 text-[#b25e00]",
+  stock: "bg-ios-green/15 text-[#1f8f3f]",
+  cash: "bg-ios-green/15 text-[#1f8f3f]",
+  discount: "bg-ios-orange/15 text-[#b25e00]",
+  voucher: "bg-ios-teal/20 text-[#1a7ea8]",
+  payment: "bg-ios-blue-soft text-ios-blue",
+  user: "bg-ios-purple/10 text-ios-purple",
+  settings: "bg-ios-fill-strong text-ios-secondary",
 };
 
 const PAGE_SIZE = 100;
 
 type AuditRow = {
   id: string;
-  orderId: string;
+  orderId: string | null;
   orderNumber: string;
   action: string;
   previousStatus: string | null;
@@ -40,6 +63,8 @@ type AuditRow = {
   reason: string;
   actorName: string;
   createdAt: string;
+  entityType: string | null;
+  entityLabel: string | null;
 };
 
 function statusLabel(value: string | null) {
@@ -90,7 +115,11 @@ async function AuditContent({
     .select("id", { count: "exact", head: true });
   if (from) countQuery = countQuery.gte("created_at", `${from}T00:00:00+07:00`);
   if (to) countQuery = countQuery.lte("created_at", `${to}T23:59:59.999+07:00`);
-  if (searchTerm) countQuery = countQuery.ilike("order_number", `%${searchTerm}%`);
+  if (searchTerm) {
+    countQuery = countQuery.or(
+      `order_number.ilike.%${searchTerm}%,entity_label.ilike.%${searchTerm}%`,
+    );
+  }
   const { count } = await countQuery;
 
   const total = count ?? 0;
@@ -101,18 +130,22 @@ async function AuditContent({
   let query = supabase
     .from("order_audit_logs")
     .select(
-      "id, order_id, order_number, action, previous_status, new_status, amount, reason, actor_name, created_at",
+      "id, order_id, order_number, action, previous_status, new_status, amount, reason, actor_name, created_at, entity_type, entity_label",
     )
     .order("created_at", { ascending: false })
     .order("id", { ascending: false });
   if (from) query = query.gte("created_at", `${from}T00:00:00+07:00`);
   if (to) query = query.lte("created_at", `${to}T23:59:59.999+07:00`);
-  if (searchTerm) query = query.ilike("order_number", `%${searchTerm}%`);
+  if (searchTerm) {
+    query = query.or(
+      `order_number.ilike.%${searchTerm}%,entity_label.ilike.%${searchTerm}%`,
+    );
+  }
   const { data } = await query.range(offset, offset + PAGE_SIZE - 1);
 
   const logs: AuditRow[] = (data ?? []).map((row) => ({
     id: row.id as string,
-    orderId: row.order_id as string,
+    orderId: (row.order_id as string | null) ?? null,
     orderNumber: String(row.order_number ?? ""),
     action: String(row.action ?? ""),
     previousStatus: (row.previous_status as string | null) ?? null,
@@ -121,6 +154,8 @@ async function AuditContent({
     reason: String(row.reason ?? ""),
     actorName: String(row.actor_name ?? ""),
     createdAt: row.created_at as string,
+    entityType: (row.entity_type as string | null) ?? null,
+    entityLabel: (row.entity_label as string | null) ?? null,
   }));
 
   const cancellations = logs.filter((log) => log.action === "cancel").length;
@@ -165,8 +200,9 @@ async function AuditContent({
           Riwayat audit
         </h1>
         <p className="mt-1.5 text-[15px] text-ios-secondary">
-          Semua pembatalan dan refund pesanan, lengkap dengan alasan, pelaku,
-          dan waktunya.
+          Semua aksi sensitif: pembatalan, refund, perubahan menu dan harga,
+          stok, kas, diskon, voucher, pembayaran, pengguna, dan pengaturan —
+          lengkap dengan keterangan, pelaku, dan waktunya.
         </p>
       </header>
 
@@ -211,7 +247,7 @@ async function AuditContent({
               htmlFor="audit-search"
               className="block text-[13px] font-medium text-ios-secondary"
             >
-              Cari nomor pesanan
+              Cari nomor pesanan / nama entitas
             </label>
             <div className="relative">
               <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-ios-gray" />
@@ -220,7 +256,7 @@ async function AuditContent({
                 type="search"
                 name="q"
                 defaultValue={search}
-                placeholder="Contoh: ORD-20261224"
+                placeholder="Contoh: ORD-20261224 atau kopi"
                 autoComplete="off"
                 maxLength={80}
                 className="pl-10"
@@ -278,14 +314,14 @@ async function AuditContent({
           <p className="mt-1.5 text-[12px] text-ios-gray">
             {searchTerm
               ? `Pencarian: ${searchTerm}`
-              : "Semua nomor pesanan"}
+              : "Semua nomor pesanan & entitas"}
           </p>
         </div>
       </section>
 
       <Card className="p-0">
         <div className="px-5 pt-5 pb-4">
-          <CardTitle>Daftar pembatalan &amp; refund</CardTitle>
+          <CardTitle>Daftar jejak audit</CardTitle>
           <CardDescription>
             {total} catatan{hasFilter ? " sesuai filter" : ""} · halaman{" "}
             {page} dari {totalPages}.
@@ -295,21 +331,26 @@ async function AuditContent({
           {logs.map((log) => (
             <li key={log.id} className="px-5 py-4">
               <div className="flex flex-wrap items-center gap-2">
-                <Badge
-                  className={
-                    log.action === "refund"
-                      ? "bg-ios-purple/10 text-ios-purple"
-                      : "bg-ios-red/10 text-ios-red"
-                  }
-                >
+                <Badge className={ACTION_BADGE[log.action] ?? "bg-ios-fill-strong text-ios-secondary"}>
                   {ACTION_LABEL[log.action] ?? log.action}
                 </Badge>
-                <Link
-                  href={`/pesanan/${log.orderId}`}
-                  className="text-[15px] font-semibold text-ios-blue hover:underline"
-                >
-                  {log.orderNumber}
-                </Link>
+                {log.orderId ? (
+                  <Link
+                    href={`/pesanan/${log.orderId}`}
+                    className="text-[15px] font-semibold text-ios-blue hover:underline"
+                  >
+                    {log.orderNumber || log.entityLabel || "Pesanan"}
+                  </Link>
+                ) : (
+                  <span className="text-[15px] font-semibold">
+                    {log.entityLabel || log.orderNumber || "Catatan"}
+                  </span>
+                )}
+                {log.orderId && log.entityLabel && log.entityLabel !== log.orderNumber ? (
+                  <span className="text-[13px] text-ios-secondary">
+                    {log.entityLabel}
+                  </span>
+                ) : null}
                 {log.amount > 0 ? (
                   <span className="text-[14px] font-semibold">
                     {formatRupiah(log.amount)}
@@ -318,11 +359,13 @@ async function AuditContent({
               </div>
               <p className="mt-1 text-[13px] text-ios-secondary">
                 Oleh {log.actorName || "Sistem"} ·{" "}
-                {formatDateTime(log.createdAt)} · Status{" "}
-                {statusLabel(log.previousStatus)} → {statusLabel(log.newStatus)}
+                {formatDateTime(log.createdAt)}
+                {log.previousStatus || log.newStatus
+                  ? ` · Status ${statusLabel(log.previousStatus)} → ${statusLabel(log.newStatus)}`
+                  : ""}
               </p>
               <p className="mt-1.5 text-[13.5px] leading-relaxed">
-                Alasan: {log.reason}
+                Keterangan: {log.reason}
               </p>
             </li>
           ))}
@@ -330,7 +373,7 @@ async function AuditContent({
             <li className="px-5 py-8 text-center text-[14px] text-ios-secondary">
               {hasFilter
                 ? "Tidak ada catatan yang cocok dengan filter."
-                : "Belum ada pembatalan atau refund."}
+                : "Belum ada catatan audit."}
             </li>
           ) : null}
         </ul>

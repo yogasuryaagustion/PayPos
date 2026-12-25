@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
+import { actorLabel, writeAuditLog } from "@/lib/audit/log";
 import { PERMISSIONS } from "@/lib/auth/permissions";
 import { getSession } from "@/lib/auth/session";
 import { UUID_RE } from "@/lib/menu/format";
@@ -52,7 +53,9 @@ const groupFieldsSchema = z
 
 async function canManageMenu() {
   const session = await getSession();
-  return Boolean(session?.permissions.includes(PERMISSIONS.productsManage));
+  return session?.permissions.includes(PERMISSIONS.productsManage)
+    ? session
+    : null;
 }
 
 function priceFrom(formData: FormData, key: string): number {
@@ -97,7 +100,8 @@ export async function createCategory(
   _prev: FormState,
   formData: FormData,
 ): Promise<FormState> {
-  if (!(await canManageMenu())) return { error: NO_ACCESS };
+  const session = await canManageMenu();
+  if (!session) return { error: NO_ACCESS };
 
   const parsed = z
     .object({ name: nameSchema, description: descriptionSchema })
@@ -121,12 +125,23 @@ export async function createCategory(
     return { error: "Gagal menambah kategori. Coba lagi." };
   }
 
+  await writeAuditLog(admin, {
+    action: "menu",
+    actorId: session.user.id,
+    actorName: actorLabel(session.profile),
+    reason: `Kategori ${parsed.data.name} ditambahkan.`,
+    entityType: "category",
+    entityLabel: parsed.data.name,
+    details: { description: parsed.data.description || null },
+  });
+
   revalidatePath("/menu");
   return { success: `Kategori ${parsed.data.name} ditambahkan.` };
 }
 
 export async function updateCategory(formData: FormData) {
-  if (!(await canManageMenu())) finish("/menu", NO_ACCESS, "error");
+  const session = await canManageMenu();
+  if (!session) finish("/menu", NO_ACCESS, "error");
 
   const id = String(formData.get("id") ?? "");
   if (!UUID_RE.test(id)) finish("/menu", "Kategori tidak valid.", "error");
@@ -159,36 +174,80 @@ export async function updateCategory(formData: FormData) {
     );
   }
 
+  await writeAuditLog(admin, {
+    action: "menu",
+    actorId: session.user.id,
+    actorName: actorLabel(session.profile),
+    reason: `Kategori ${parsed.data.name} diperbarui.`,
+    entityType: "category",
+    entityLabel: parsed.data.name,
+    details: { categoryId: id, description: parsed.data.description || null },
+  });
+
   finish("/menu", "Kategori diperbarui.");
 }
 
 export async function toggleCategoryActive(formData: FormData) {
-  if (!(await canManageMenu())) finish("/menu", NO_ACCESS, "error");
+  const session = await canManageMenu();
+  if (!session) finish("/menu", NO_ACCESS, "error");
 
   const id = String(formData.get("id") ?? "");
   const active = formData.get("active") === "true";
   if (!UUID_RE.test(id)) finish("/menu", "Kategori tidak valid.", "error");
 
   const admin = createAdminClient();
+  const { data: category } = await admin
+    .from("categories")
+    .select("name")
+    .eq("id", id)
+    .maybeSingle();
   const { error } = await admin
     .from("categories")
     .update({ is_active: active })
     .eq("id", id);
 
   if (error) finish("/menu", "Gagal mengubah status kategori.", "error");
+
+  const label = (category?.name as string) || id;
+  await writeAuditLog(admin, {
+    action: "menu",
+    actorId: session.user.id,
+    actorName: actorLabel(session.profile),
+    reason: `Kategori ${label} ${active ? "diaktifkan" : "dinonaktifkan"}.`,
+    entityType: "category",
+    entityLabel: label,
+    details: { categoryId: id, isActive: active },
+  });
   finish("/menu", active ? "Kategori diaktifkan." : "Kategori dinonaktifkan.");
 }
 
 export async function deleteCategory(formData: FormData) {
-  if (!(await canManageMenu())) finish("/menu", NO_ACCESS, "error");
+  const session = await canManageMenu();
+  if (!session) finish("/menu", NO_ACCESS, "error");
 
   const id = String(formData.get("id") ?? "");
   if (!UUID_RE.test(id)) finish("/menu", "Kategori tidak valid.", "error");
 
   const admin = createAdminClient();
+  const { data: category } = await admin
+    .from("categories")
+    .select("name")
+    .eq("id", id)
+    .maybeSingle();
   const { error } = await admin.from("categories").delete().eq("id", id);
 
   if (error) finish("/menu", "Gagal menghapus kategori.", "error");
+
+  const label = (category?.name as string) || id;
+  await writeAuditLog(admin, {
+    action: "menu",
+    actorId: session.user.id,
+    actorName: actorLabel(session.profile),
+    reason: `Kategori ${label} dihapus. Produk di dalamnya menjadi tanpa kategori.`,
+    entityType: "category",
+    entityLabel: label,
+    details: { categoryId: id },
+  });
   finish("/menu", "Kategori dihapus. Produk di dalamnya menjadi tanpa kategori.");
 }
 
@@ -217,7 +276,8 @@ export async function createProduct(
   _prev: FormState,
   formData: FormData,
 ): Promise<FormState> {
-  if (!(await canManageMenu())) return { error: NO_ACCESS };
+  const session = await canManageMenu();
+  if (!session) return { error: NO_ACCESS };
 
   const parsed = productSchema.safeParse(productFields(formData));
   if (!parsed.success) return { error: firstIssue(parsed.error) };
@@ -238,6 +298,22 @@ export async function createProduct(
     return { error: "Gagal menambah produk. Coba lagi." };
   }
 
+  await writeAuditLog(admin, {
+    action: "price",
+    actorId: session.user.id,
+    actorName: actorLabel(session.profile),
+    reason: `Produk ${parsed.data.name} ditambahkan dengan harga Rp ${parsed.data.basePrice.toLocaleString("id-ID")}.`,
+    amount: parsed.data.basePrice,
+    entityType: "product",
+    entityLabel: parsed.data.name,
+    details: {
+      productId: data.id,
+      basePrice: parsed.data.basePrice,
+      categoryId: parsed.data.categoryId,
+      description: parsed.data.description || null,
+    },
+  });
+
   revalidatePath("/menu");
   redirect(
     `/menu/${data.id}?ok=${encodeURIComponent(
@@ -249,13 +325,20 @@ export async function createProduct(
 export async function updateProduct(formData: FormData) {
   const id = String(formData.get("id") ?? "");
   const path = UUID_RE.test(id) ? `/menu/${id}` : "/menu";
-  if (!(await canManageMenu())) finish(path, NO_ACCESS, "error");
+  const session = await canManageMenu();
+  if (!session) finish(path, NO_ACCESS, "error");
   if (!UUID_RE.test(id)) finish("/menu", "Produk tidak valid.", "error");
 
   const parsed = productSchema.safeParse(productFields(formData));
   if (!parsed.success) finish(path, firstIssue(parsed.error), "error");
 
   const admin = createAdminClient();
+  const { data: before } = await admin
+    .from("products")
+    .select("name, base_price, description, category_id")
+    .eq("id", id)
+    .maybeSingle();
+
   const { error } = await admin
     .from("products")
     .update({
@@ -267,36 +350,114 @@ export async function updateProduct(formData: FormData) {
     .eq("id", id);
 
   if (error) finish(path, "Gagal menyimpan produk.", "error");
+
+  const oldPrice = Number(before?.base_price ?? 0);
+  const oldName = (before?.name as string) || "Produk";
+  const priceChanged = Boolean(before) && oldPrice !== parsed.data.basePrice;
+  const changes: string[] = [];
+  if (before && oldName !== parsed.data.name) {
+    changes.push(`nama ${oldName} → ${parsed.data.name}`);
+  }
+  if (priceChanged) {
+    changes.push(
+      `harga Rp ${oldPrice.toLocaleString("id-ID")} → Rp ${parsed.data.basePrice.toLocaleString("id-ID")}`,
+    );
+  }
+  if (before && parsed.data.description !== ((before.description as string | null) ?? "")) {
+    changes.push("deskripsi diubah");
+  }
+  if (before && parsed.data.categoryId !== ((before.category_id as string | null) ?? null)) {
+    changes.push("kategori diubah");
+  }
+
+  await writeAuditLog(admin, {
+    action: priceChanged ? "price" : "menu",
+    actorId: session.user.id,
+    actorName: actorLabel(session.profile),
+    reason: priceChanged
+      ? `Harga ${parsed.data.name} diubah Rp ${oldPrice.toLocaleString("id-ID")} → Rp ${parsed.data.basePrice.toLocaleString("id-ID")}.${changes.length > 1 ? ` ${changes.join("; ")}.` : ""}`
+      : `Produk ${parsed.data.name} diperbarui${changes.length > 0 ? `: ${changes.join("; ")}` : ""}.`,
+    amount: parsed.data.basePrice,
+    entityType: "product",
+    entityLabel: parsed.data.name,
+    details: {
+      productId: id,
+      oldName,
+      newName: parsed.data.name,
+      oldPrice,
+      newPrice: parsed.data.basePrice,
+      oldDescription: before?.description ?? null,
+      newDescription: parsed.data.description || null,
+      oldCategoryId: before?.category_id ?? null,
+      newCategoryId: parsed.data.categoryId,
+    },
+  });
   finish(path, "Produk diperbarui.");
 }
 
 export async function toggleProductActive(formData: FormData) {
   const id = String(formData.get("id") ?? "");
   const path = UUID_RE.test(id) ? `/menu/${id}` : "/menu";
-  if (!(await canManageMenu())) finish(path, NO_ACCESS, "error");
+  const session = await canManageMenu();
+  if (!session) finish(path, NO_ACCESS, "error");
   if (!UUID_RE.test(id)) finish("/menu", "Produk tidak valid.", "error");
 
   const active = formData.get("active") === "true";
   const admin = createAdminClient();
+  const { data: product } = await admin
+    .from("products")
+    .select("name, base_price")
+    .eq("id", id)
+    .maybeSingle();
   const { error } = await admin
     .from("products")
     .update({ is_active: active })
     .eq("id", id);
 
   if (error) finish(path, "Gagal mengubah status produk.", "error");
+
+  const label = (product?.name as string) || id;
+  await writeAuditLog(admin, {
+    action: "menu",
+    actorId: session.user.id,
+    actorName: actorLabel(session.profile),
+    reason: `Produk ${label} ${active ? "diaktifkan" : "dinonaktifkan"}.`,
+    amount: Number(product?.base_price ?? 0),
+    entityType: "product",
+    entityLabel: label,
+    details: { productId: id, isActive: active },
+  });
   finish(path, active ? "Produk diaktifkan." : "Produk dinonaktifkan.");
 }
 
 export async function deleteProduct(formData: FormData) {
-  if (!(await canManageMenu())) finish("/menu", NO_ACCESS, "error");
+  const session = await canManageMenu();
+  if (!session) finish("/menu", NO_ACCESS, "error");
 
   const id = String(formData.get("id") ?? "");
   if (!UUID_RE.test(id)) finish("/menu", "Produk tidak valid.", "error");
 
   const admin = createAdminClient();
+  const { data: product } = await admin
+    .from("products")
+    .select("name, base_price")
+    .eq("id", id)
+    .maybeSingle();
   const { error } = await admin.from("products").delete().eq("id", id);
 
   if (error) finish(`/menu/${id}`, "Gagal menghapus produk.", "error");
+
+  const label = (product?.name as string) || id;
+  await writeAuditLog(admin, {
+    action: "menu",
+    actorId: session.user.id,
+    actorName: actorLabel(session.profile),
+    reason: `Produk ${label} dihapus.`,
+    amount: Number(product?.base_price ?? 0),
+    entityType: "product",
+    entityLabel: label,
+    details: { productId: id },
+  });
   finish("/menu", "Produk dihapus.");
 }
 
@@ -310,7 +471,8 @@ export async function createVariant(
   _prev: FormState,
   formData: FormData,
 ): Promise<FormState> {
-  if (!(await canManageMenu())) return { error: NO_ACCESS };
+  const session = await canManageMenu();
+  if (!session) return { error: NO_ACCESS };
 
   const productId = String(formData.get("productId") ?? "");
   if (!UUID_RE.test(productId)) return { error: "Produk tidak valid." };
@@ -337,6 +499,21 @@ export async function createVariant(
     };
   }
 
+  await writeAuditLog(admin, {
+    action: "price",
+    actorId: session.user.id,
+    actorName: actorLabel(session.profile),
+    reason: `Variasi ${parsed.data.name} ditambahkan dengan harga Rp ${parsed.data.price.toLocaleString("id-ID")} pada produk ${productId}.`,
+    amount: parsed.data.price,
+    entityType: "variant",
+    entityLabel: parsed.data.name,
+    details: {
+      productId,
+      name: parsed.data.name,
+      price: parsed.data.price,
+    },
+  });
+
   revalidatePath(`/menu/${productId}`);
   return { success: `Variasi ${parsed.data.name} ditambahkan.` };
 }
@@ -344,7 +521,8 @@ export async function createVariant(
 export async function updateVariant(formData: FormData) {
   const productId = String(formData.get("productId") ?? "");
   const path = UUID_RE.test(productId) ? `/menu/${productId}` : "/menu";
-  if (!(await canManageMenu())) finish(path, NO_ACCESS, "error");
+  const session = await canManageMenu();
+  if (!session) finish(path, NO_ACCESS, "error");
 
   const id = String(formData.get("id") ?? "");
   if (!UUID_RE.test(id) || !UUID_RE.test(productId)) {
@@ -358,6 +536,11 @@ export async function updateVariant(formData: FormData) {
   if (!parsed.success) finish(path, firstIssue(parsed.error), "error");
 
   const admin = createAdminClient();
+  const { data: before } = await admin
+    .from("product_variants")
+    .select("name, price")
+    .eq("id", id)
+    .maybeSingle();
   const { error } = await admin
     .from("product_variants")
     .update({ name: parsed.data.name, price: parsed.data.price })
@@ -373,13 +556,37 @@ export async function updateVariant(formData: FormData) {
       "error",
     );
   }
+
+  const oldPrice = Number(before?.price ?? 0);
+  const oldName = (before?.name as string) || "Variasi";
+  const priceChanged = Boolean(before) && oldPrice !== parsed.data.price;
+  await writeAuditLog(admin, {
+    action: priceChanged ? "price" : "menu",
+    actorId: session.user.id,
+    actorName: actorLabel(session.profile),
+    reason: priceChanged
+      ? `Harga variasi ${parsed.data.name} diubah Rp ${oldPrice.toLocaleString("id-ID")} → Rp ${parsed.data.price.toLocaleString("id-ID")}.`
+      : `Variasi ${parsed.data.name} diperbarui${oldName !== parsed.data.name ? ` (sebelumnya ${oldName})` : ""}.`,
+    amount: parsed.data.price,
+    entityType: "variant",
+    entityLabel: parsed.data.name,
+    details: {
+      variantId: id,
+      productId,
+      oldName,
+      newName: parsed.data.name,
+      oldPrice,
+      newPrice: parsed.data.price,
+    },
+  });
   finish(path, "Variasi diperbarui.");
 }
 
 export async function deleteVariant(formData: FormData) {
   const productId = String(formData.get("productId") ?? "");
   const path = UUID_RE.test(productId) ? `/menu/${productId}` : "/menu";
-  if (!(await canManageMenu())) finish(path, NO_ACCESS, "error");
+  const session = await canManageMenu();
+  if (!session) finish(path, NO_ACCESS, "error");
 
   const id = String(formData.get("id") ?? "");
   if (!UUID_RE.test(id) || !UUID_RE.test(productId)) {
@@ -387,6 +594,11 @@ export async function deleteVariant(formData: FormData) {
   }
 
   const admin = createAdminClient();
+  const { data: before } = await admin
+    .from("product_variants")
+    .select("name, price")
+    .eq("id", id)
+    .maybeSingle();
   const { error } = await admin
     .from("product_variants")
     .delete()
@@ -394,6 +606,18 @@ export async function deleteVariant(formData: FormData) {
     .eq("product_id", productId);
 
   if (error) finish(path, "Gagal menghapus variasi.", "error");
+
+  const label = (before?.name as string) || id;
+  await writeAuditLog(admin, {
+    action: "menu",
+    actorId: session.user.id,
+    actorName: actorLabel(session.profile),
+    reason: `Variasi ${label} (Rp ${Number(before?.price ?? 0).toLocaleString("id-ID")}) dihapus.`,
+    amount: Number(before?.price ?? 0),
+    entityType: "variant",
+    entityLabel: label,
+    details: { variantId: id, productId, price: Number(before?.price ?? 0) },
+  });
   finish(path, "Variasi dihapus.");
 }
 
@@ -525,7 +749,8 @@ export async function createModifier(
   _prev: FormState,
   formData: FormData,
 ): Promise<FormState> {
-  if (!(await canManageMenu())) return { error: NO_ACCESS };
+  const session = await canManageMenu();
+  if (!session) return { error: NO_ACCESS };
 
   const groupId = String(formData.get("groupId") ?? "");
   if (!UUID_RE.test(groupId)) return { error: "Grup topping tidak valid." };
@@ -552,12 +777,24 @@ export async function createModifier(
     };
   }
 
+  await writeAuditLog(admin, {
+    action: "price",
+    actorId: session.user.id,
+    actorName: actorLabel(session.profile),
+    reason: `Pilihan topping ${parsed.data.name} ditambahkan dengan harga Rp ${parsed.data.price.toLocaleString("id-ID")}.`,
+    amount: parsed.data.price,
+    entityType: "modifier",
+    entityLabel: parsed.data.name,
+    details: { groupId, name: parsed.data.name, price: parsed.data.price },
+  });
+
   revalidatePath("/menu/topping");
   return { success: `Pilihan ${parsed.data.name} ditambahkan.` };
 }
 
 export async function updateModifier(formData: FormData) {
-  if (!(await canManageMenu())) {
+  const session = await canManageMenu();
+  if (!session) {
     finish("/menu/topping", NO_ACCESS, "error");
   }
 
@@ -575,6 +812,11 @@ export async function updateModifier(formData: FormData) {
   }
 
   const admin = createAdminClient();
+  const { data: before } = await admin
+    .from("modifiers")
+    .select("name, price, group_id")
+    .eq("id", id)
+    .maybeSingle();
   const { error } = await admin
     .from("modifiers")
     .update({ name: parsed.data.name, price: parsed.data.price })
@@ -589,11 +831,35 @@ export async function updateModifier(formData: FormData) {
       "error",
     );
   }
+
+  const oldPrice = Number(before?.price ?? 0);
+  const oldName = (before?.name as string) || "Pilihan";
+  const priceChanged = Boolean(before) && oldPrice !== parsed.data.price;
+  await writeAuditLog(admin, {
+    action: priceChanged ? "price" : "menu",
+    actorId: session.user.id,
+    actorName: actorLabel(session.profile),
+    reason: priceChanged
+      ? `Harga topping ${parsed.data.name} diubah Rp ${oldPrice.toLocaleString("id-ID")} → Rp ${parsed.data.price.toLocaleString("id-ID")}.`
+      : `Pilihan topping ${parsed.data.name} diperbarui${oldName !== parsed.data.name ? ` (sebelumnya ${oldName})` : ""}.`,
+    amount: parsed.data.price,
+    entityType: "modifier",
+    entityLabel: parsed.data.name,
+    details: {
+      modifierId: id,
+      groupId: before?.group_id ?? null,
+      oldName,
+      newName: parsed.data.name,
+      oldPrice,
+      newPrice: parsed.data.price,
+    },
+  });
   finish("/menu/topping", "Pilihan topping diperbarui.");
 }
 
 export async function deleteModifier(formData: FormData) {
-  if (!(await canManageMenu())) {
+  const session = await canManageMenu();
+  if (!session) {
     finish("/menu/topping", NO_ACCESS, "error");
   }
 
@@ -603,9 +869,30 @@ export async function deleteModifier(formData: FormData) {
   }
 
   const admin = createAdminClient();
+  const { data: before } = await admin
+    .from("modifiers")
+    .select("name, price, group_id")
+    .eq("id", id)
+    .maybeSingle();
   const { error } = await admin.from("modifiers").delete().eq("id", id);
 
   if (error) finish("/menu/topping", "Gagal menghapus pilihan.", "error");
+
+  const label = (before?.name as string) || id;
+  await writeAuditLog(admin, {
+    action: "menu",
+    actorId: session.user.id,
+    actorName: actorLabel(session.profile),
+    reason: `Pilihan topping ${label} dihapus.`,
+    amount: Number(before?.price ?? 0),
+    entityType: "modifier",
+    entityLabel: label,
+    details: {
+      modifierId: id,
+      groupId: before?.group_id ?? null,
+      price: Number(before?.price ?? 0),
+    },
+  });
   finish("/menu/topping", "Pilihan topping dihapus.");
 }
 
