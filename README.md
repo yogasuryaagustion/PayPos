@@ -8,7 +8,7 @@ Dibangun dengan Next.js 16 (App Router), Supabase (Postgres + Auth + Realtime), 
 1. **Fondasi** — autentikasi Supabase, peran (admin, manajer, kasir, dapur), izin granular, RLS.
 2. **Menu** — kategori, produk, variasi, grup topping, harga.
 3. **Kasir** — keranjang, dine-in/takeaway, pesanan, sesi kas, struk cetak.
-4. **Dapur** — layar pesanan realtime, status persiapan, pemisahan makanan/minuman.
+4. **Dapur** — layar pesanan realtime, suara notifikasi pesanan baru, tombol cepat menu habis, status persiapan, pemisahan makanan/minuman.
 5. **Inventaris & pembayaran** — bahan baku, resep produk, pergerakan stok otomatis dari pesanan, pembayaran tunai dan QRIS.
 6. **Analitik & produksi** — laporan penjualan dan keuangan dengan filter tanggal, rekonsiliasi sesi kas, header keamanan, indeks performa, halaman error, dan panduan deploy.
 7. **Pengaturan toko** — nama toko, pajak, biaya layanan, teks struk, dan gambar QRIS toko (izin `settings.manage`).
@@ -65,13 +65,17 @@ Dibangun dengan Next.js 16 (App Router), Supabase (Postgres + Auth + Realtime), 
 | `npm run start` | Menjalankan hasil build produksi |
 | `npm run lint` | ESLint |
 | `npm run typecheck` | Pemeriksaan TypeScript |
+| `npm run check:prod` | Memeriksa environment produksi dari `.env.production` |
+| `npm run backup:db` | Membuat backup logis Supabase ke folder `backups/` (butuh `pg_dump`/`psql`) |
+| `npm run restore:drill` | Menguji restore backup ke PostgreSQL lokal sementara (butuh root + PostgreSQL lokal) |
 
 ## Peran dan akses
 
 - **Admin**: semua izin.
 - **Manajer**: semua izin kecuali `users.manage` dan `settings.manage`.
-- **Kasir**: dasbor, lihat menu, kasir, pesanan, pembayaran.
-- **Dapur**: dasbor, lihat menu, lihat pesanan, layar dapur.
+- **Kasir**: dasbor, lihat menu, atur ketersediaan menu, kasir, pesanan, pembayaran.
+- **Dapur**: dasbor, lihat menu, atur ketersediaan menu, lihat pesanan, layar dapur.
+- Tombol cepat **Menu habis** di layar kasir dan dapur memakai izin `products.availability` (admin, manajer, kasir, dapur). Menu yang ditandai habis tidak tampil di kasir dan tercatat di jejak audit.
 - Refund pesanan selesai hanya untuk peran dengan izin `orders.refund` (admin dan manajer).
 - Riwayat audit hanya untuk peran dengan izin `audit.view` (admin dan manajer).
 - Kelola voucher memakai izin `discounts.manage` dan persetujuan diskon manual memakai izin `discounts.approve` (admin dan manajer). Kasir tetap dapat memakai voucher aktif.
@@ -97,27 +101,103 @@ Halaman dilindungi di server (`requirePermission`), dan setiap server action mem
 - Halaman laporan membatasi rentang hingga 366 hari dan maksimal 1000 pesanan.
 - `lucide-react` dan `recharts` sudah dioptimalkan otomatis oleh Next.js.
 
-## Deploy
+## Deploy produksi
 
-### Vercel
+Produksi wajib memakai HTTPS. Siapkan environment produksi dari `.env.production.example`, lalu salin menjadi `.env.production` (tidak ikut git) atau isi di panel environment hosting.
+
+Nilai penting:
+- `NEXT_PUBLIC_SITE_URL` harus URL HTTPS domain produksi, misalnya `https://pos.toko.id`.
+- `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, dan `SUPABASE_SERVICE_ROLE_KEY` memakai proyek Supabase produksi.
+- `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` diisi base64 32 byte yang stabil. Buat dengan `openssl rand -base64 32`.
+- `SUPABASE_DB_URL` dan `SUPABASE_DB_PASSWORD` dipakai skrip backup.
+
+Validasi sebelum build atau deploy:
+
+```bash
+npm run check:prod
+```
+
+Skrip menolak URL non-HTTPS, localhost, placeholder, service-role key yang sama dengan publishable key, dan kunci enkripsi yang tidak valid.
+
+### Opsi A: Vercel (HTTPS otomatis)
 
 1. Hubungkan repositori ke Vercel (framework terdeteksi otomatis: Next.js).
-2. Tambahkan environment variable: `NEXT_PUBLIC_SITE_URL`, `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SERVICE_ROLE_KEY`.
-3. Jalankan `npm run build` secara lokal untuk memastikan build lulus.
-4. Deploy. Setelah live, isi `NEXT_PUBLIC_SITE_URL` dengan domain produksi.
+2. Tambahkan environment variable produksi di Project Settings > Environment Variables: `NEXT_PUBLIC_SITE_URL`, `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY`.
+3. Arahkan domain produksi ke deployment Vercel. Vercel mengurus sertifikat HTTPS otomatis.
+4. Jalankan `npm run lint`, `npm run typecheck`, dan `npm run build` sebelum deploy.
+5. Setelah live, cek `https://<domain>/login` dan pastikan header HSTS ada.
 
-### Self-host (Node.js)
+### Opsi B: Self-host Node.js + Caddy (HTTPS otomatis)
 
-1. Jalankan `npm ci && npm run build`.
-2. Jalankan `npm run start` di belakang reverse proxy HTTPS (misalnya nginx) dengan buffering streaming dimatikan.
-3. Setel environment variable yang sama seperti di atas.
-4. Untuk lebih dari satu instance, setel `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` yang sama di semua instance.
+1. Arahkan DNS domain (record A/AAAA) ke server, buka port 80 dan 443, lalu pasang Node.js 20+ dan Caddy.
+2. Siapkan `.env.production` di folder aplikasi lalu jalankan `npm run check:prod`.
+3. Jalankan `npm ci && npm run build` (Next.js membaca `.env.production` saat build).
+4. Jalankan aplikasi di loopback: `npm run start -- -H 127.0.0.1 -p 3000`.
+5. Jalankan reverse proxy HTTPS dengan konfigurasi contoh `deploy/Caddyfile`: `PAYPOS_DOMAIN=pos.toko.id caddy run --config deploy/Caddyfile`. Caddy mengambil dan memperpanjang sertifikat HTTPS otomatis serta meneruskan streaming tanpa buffer.
+6. Untuk lebih dari satu instance, setel `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` yang sama di semua instance dan siapkan cache bersama.
+
+## Backup dan pemulihan Supabase
+
+Proyek Supabase saat ini tidak memiliki backup otomatis maupun PITR (daftar backup kosong, PITR nonaktif, dan jadwal backup memerlukan paket berbayar). Pilih salah satu:
+
+- Upgrade paket Supabase ke paket yang menyediakan backup harian/PITR, atau
+- Jalankan backup logis mandiri dengan skrip di repo ini dan simpan salinannya di luar server aplikasi.
+
+### Membuat backup logis
+
+Prasyarat di server Linux/WSL: alat PostgreSQL 17/18 (`pg_dump`, `pg_restore`, `psql`), `SUPABASE_DB_URL` berupa connection string session pooler port `5432` dengan `sslmode=require`, dan `SUPABASE_DB_PASSWORD`.
+
+```bash
+# di server Linux (produksi)
+ENV_FILE=.env.production bash scripts/backup-supabase.sh
+
+# di Windows lewat WSL Ubuntu (dari Git Bash; sesuaikan path proyek)
+wsl.exe -d Ubuntu -- bash -lc "cd /mnt/c/path/ke/paypos && bash scripts/backup-supabase.sh"
+```
+
+Hasil di `backups/paypos-YYYYMMDD-HHMMSS/`:
+- `public.dump` — skema dan data semua tabel `public`.
+- `auth-schema.dump` dan `auth-data.dump` — tabel dan data akun `auth.users` serta `auth.identities`.
+- `counts.tsv` — jumlah baris tiap tabel untuk verifikasi restore.
+- `manifest.json` — waktu, host sumber, versi `pg_dump`, dan checksum SHA-256.
+
+Folder `backups/` ada di `.gitignore` karena berisi data pelanggan dan hash sandi. Jangan commit, jangan bagikan, dan simpan salinan terenkripsi di lokasi lain (disk terpisah atau object storage). Backup lebih tua dari `BACKUP_RETENTION_DAYS` (default 14 hari) dihapus otomatis.
+
+Contoh jadwal harian di server (cron, pukul 02.15):
+
+```cron
+15 2 * * * cd /srv/paypos && ENV_FILE=.env.production /usr/bin/bash scripts/backup-supabase.sh >> /var/log/paypos-backup.log 2>&1
+```
+
+### Uji pemulihan data
+
+Jalankan uji restore secara berkala ke database PostgreSQL lokal sementara. Skrip ini tidak terhubung ke database produksi.
+
+```bash
+# di Linux sebagai root dengan PostgreSQL lokal terpasang
+bash scripts/restore-backup-drill.sh
+
+# di Windows lewat WSL Ubuntu sebagai root (sesuaikan path proyek)
+wsl.exe -d Ubuntu -u root -- bash -lc "cd /mnt/c/path/ke/paypos && bash scripts/restore-backup-drill.sh"
+
+# atau pilih folder backup tertentu
+bash scripts/restore-backup-drill.sh backups/paypos-20261225-143801
+```
+
+Skrip membuat database sementara `paypos_restore_drill`, memulihkan skema dan data, membandingkan jumlah baris setiap tabel dengan `counts.tsv`, lalu menghapus database sementara. Jika ada selisih, skrip gagal dengan kode keluar bukan nol.
+
+Untuk pemulihan bencana ke proyek Supabase baru: terapkan migrasi `0001`–`0014`, siapkan akun admin, pulihkan `public.dump` dan akun auth dengan bantuan administrator database, lalu jalankan uji restore dan cek aplikasi per peran. Jangan menjalankan restore ke database produksi tanpa persetujuan dan backup terbaru.
 
 ### Daftar periksa sebelum produksi
 
+- [ ] Domain produksi mengarah ke aplikasi dan HTTPS aktif (Vercel atau Caddy).
 - [ ] Semua migrasi `supabase/migrations/` sudah diterapkan.
+- [ ] `.env.production` lengkap dan `npm run check:prod` lulus.
+- [ ] `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` diisi dan disimpan aman.
 - [ ] Akun admin dibuat dan password default diganti (akun admin baru wajib mengganti sandi saat masuk pertama).
-- [ ] `.env.local` tidak masuk repositori (sudah di `.gitignore`).
+- [ ] `.env.local`, `.env.production`, dan `backups/` tidak masuk repositori.
 - [ ] `npm run lint`, `npm run typecheck`, dan `npm run build` lulus.
 - [ ] Halaman `/laporan` dapat dibuka admin/manajer dan ditolak untuk kasir/dapur.
+- [ ] Backup logis berhasil dibuat dan `restore:drill` lulus.
+- [ ] Backup dijadwalkan dan salinannya disimpan di luar server aplikasi.
 - [ ] Aplikasi diakses lewat HTTPS sehingga header HSTS aktif.

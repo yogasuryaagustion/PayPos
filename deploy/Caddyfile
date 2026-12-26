@@ -1,0 +1,22 @@
+# Contoh reverse proxy HTTPS untuk self-host PayPos.
+# Caddy mengambil dan memperpanjang sertifikat HTTPS otomatis untuk domain
+# yang diarahkan ke server ini (port 80 dan 443 harus terbuka).
+#
+# Pemakaian:
+#   PAYPOS_DOMAIN=pos.toko.id caddy run --config deploy/Caddyfile
+#
+# Aplikasi Next.js dijalankan di loopback, misalnya:
+#   npm run start -- -H 127.0.0.1 -p 3000
+
+{$PAYPOS_DOMAIN} {
+	encode zstd gzip
+
+	reverse_proxy 127.0.0.1:3000 {
+		# Jangan buffer respons agar streaming halaman Next.js tetap jalan.
+		flush_interval -1
+	}
+
+	header {
+		-Server
+	}
+}

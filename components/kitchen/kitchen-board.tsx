@@ -1,16 +1,25 @@
 "use client";
 
-import { useActionState, useCallback, useEffect, useRef, useState } from "react";
+import {
+  useActionState,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useRouter } from "next/navigation";
-import { ChefHat, LoaderCircle } from "lucide-react";
+import { ChefHat, LoaderCircle, Volume2, VolumeX } from "lucide-react";
 import {
   updateKitchenStatus,
   type KitchenFormState,
 } from "@/app/actions/kitchen";
+import { QuickAvailabilityButton } from "@/components/menu/quick-availability";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { InlineAlert } from "@/components/ui/flash";
 import { cn } from "@/lib/cn";
+import type { AvailabilityProduct } from "@/lib/menu/availability";
 import {
   KITCHEN_ACTION,
   KITCHEN_COLUMNS,
@@ -18,6 +27,13 @@ import {
   type KitchenItem,
   type KitchenOrder,
 } from "@/lib/pos/kitchen";
+import {
+  getKitchenAudioContext,
+  getKitchenSoundEnabled,
+  playNewOrderChime,
+  setKitchenSoundEnabled,
+  subscribeKitchenSound,
+} from "@/lib/pos/kitchen-sound";
 import { formatTime, ORDER_TYPE_LABEL } from "@/lib/pos/order";
 import { createClient } from "@/lib/supabase/client";
 
@@ -30,9 +46,13 @@ const FILTERS: { value: KitchenFilter; label: string }[] = [
 export function KitchenBoard({
   orders,
   now,
+  products,
+  canManageAvailability,
 }: {
   orders: KitchenOrder[];
   now: string;
+  products: AvailabilityProduct[];
+  canManageAvailability: boolean;
 }) {
   const router = useRouter();
   const [filter, setFilter] = useState<KitchenFilter>("all");
@@ -40,6 +60,14 @@ export function KitchenBoard({
     "connecting",
   );
   const [lastEvent, setLastEvent] = useState<string | null>(null);
+  const soundEnabled = useSyncExternalStore(
+    subscribeKitchenSound,
+    getKitchenSoundEnabled,
+    () => false,
+  );
+  const [audioReady, setAudioReady] = useState(false);
+  const audioContextRef = useRef<AudioContext | null>(null);
+  const knownOrderIds = useRef<Set<string> | null>(null);
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const scheduleRefresh = useCallback(() => {
@@ -106,6 +134,91 @@ export function KitchenBoard({
       if (channel) supabase.removeChannel(channel);
     };
   }, [scheduleRefresh]);
+
+  // Resume audio after the first user interaction; browsers block autoplay.
+  useEffect(() => {
+    if (!soundEnabled) return;
+    let cancelled = false;
+
+    async function unlock() {
+      const context = getKitchenAudioContext(audioContextRef.current);
+      if (!context) return;
+      audioContextRef.current = context;
+      if (context.state !== "running") {
+        try {
+          await context.resume();
+        } catch {
+          return;
+        }
+      }
+      if (!cancelled && context.state === "running") setAudioReady(true);
+    }
+
+    void unlock();
+    const onGesture = () => {
+      void unlock();
+    };
+    window.addEventListener("pointerdown", onGesture);
+    window.addEventListener("keydown", onGesture);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("pointerdown", onGesture);
+      window.removeEventListener("keydown", onGesture);
+    };
+  }, [soundEnabled]);
+
+  // Play the chime when a new pending order appears after a realtime refresh.
+  useEffect(() => {
+    const currentIds = new Set(orders.map((order) => order.id));
+    const previousIds = knownOrderIds.current;
+    knownOrderIds.current = currentIds;
+    if (!previousIds || !soundEnabled) return;
+
+    const hasNewPendingOrder = orders.some(
+      (order) => order.status === "pending" && !previousIds.has(order.id),
+    );
+    if (!hasNewPendingOrder) return;
+
+    const context = getKitchenAudioContext(audioContextRef.current);
+    if (!context) return;
+    audioContextRef.current = context;
+    if (context.state === "running") playNewOrderChime(context);
+  }, [orders, soundEnabled]);
+
+  useEffect(() => {
+    return () => {
+      const context = audioContextRef.current;
+      if (context && context.state !== "closed") {
+        void context.close().catch(() => {});
+      }
+    };
+  }, []);
+
+  async function toggleSound() {
+    if (soundEnabled) {
+      setKitchenSoundEnabled(false);
+      setAudioReady(false);
+      const context = audioContextRef.current;
+      if (context && context.state === "running") {
+        void context.suspend().catch(() => {});
+      }
+      return;
+    }
+
+    const context = getKitchenAudioContext(audioContextRef.current);
+    if (!context) return;
+    audioContextRef.current = context;
+    try {
+      if (context.state !== "running") await context.resume();
+    } catch {
+      // Browsers may still block audio; the unlock effect retries on gesture.
+    }
+    if (context.state === "running") {
+      setAudioReady(true);
+      playNewOrderChime(context);
+    }
+    setKitchenSoundEnabled(true);
+  }
 
   // Keep the "elapsed" clock fresh every 30 seconds.
   const [clock, setClock] = useState(now);
@@ -190,11 +303,37 @@ export function KitchenBoard({
               ? "Menghubungkan realtime…"
               : "Realtime terputus · muat ulang manual"}
         </span>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2">
           {lastEvent ? (
             <span className="text-ios-secondary">
               Diperbarui {formatTime(lastEvent)}
             </span>
+          ) : null}
+          <button
+            type="button"
+            onClick={() => void toggleSound()}
+            aria-pressed={soundEnabled}
+            title={
+              soundEnabled
+                ? "Matikan suara notifikasi pesanan baru"
+                : "Aktifkan suara notifikasi pesanan baru"
+            }
+            className={cn(
+              "inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-[12px] border px-3.5 text-[13px] font-semibold transition",
+              soundEnabled
+                ? "border-[#22a854]/30 bg-ios-green/15 text-[#14833b] hover:bg-ios-green/25"
+                : "border-white/85 bg-white/60 text-ios-label shadow-[0_8px_18px_-12px_rgba(60,80,150,0.45)] hover:bg-white/80",
+            )}
+          >
+            {soundEnabled ? (
+              <Volume2 className="h-4 w-4" />
+            ) : (
+              <VolumeX className="h-4 w-4" />
+            )}
+            {soundEnabled ? "Suara aktif" : "Aktifkan suara"}
+          </button>
+          {canManageAvailability ? (
+            <QuickAvailabilityButton products={products} compact />
           ) : null}
           <button
             type="button"
@@ -205,6 +344,13 @@ export function KitchenBoard({
           </button>
         </div>
       </div>
+
+      {soundEnabled && !audioReady ? (
+        <p className="text-[12px] text-ios-secondary">
+          Klik di mana saja pada halaman ini agar browser mengizinkan suara
+          notifikasi.
+        </p>
+      ) : null}
 
       {orders.length === 0 ? (
         <div className="ios-card px-5 py-12 text-center">

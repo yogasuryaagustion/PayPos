@@ -9,6 +9,7 @@ import { PERMISSIONS } from "@/lib/auth/permissions";
 import { requirePermission } from "@/lib/auth/session";
 import { formatDateTime } from "@/lib/pos/order";
 import { getStoreQrisImage, getStoreSettings } from "@/lib/settings/store";
+import type { AvailabilityProduct } from "@/lib/menu/availability";
 import type {
   PosCategory,
   PosModifierGroup,
@@ -64,8 +65,7 @@ async function KasirContent({
       .order("name"),
     supabase
       .from("products")
-      .select("id, name, base_price, category_id")
-      .eq("is_active", true)
+      .select("id, name, base_price, category_id, is_active")
       .order("sort_order")
       .order("name"),
     supabase
@@ -148,22 +148,37 @@ async function KasirContent({
     variantsByProduct.set(productId, list);
   }
 
-  const products: PosProduct[] = (productsData ?? []).map((row) => {
+  const availabilityProducts: AvailabilityProduct[] = [];
+  const products: PosProduct[] = [];
+  for (const row of productsData ?? []) {
     const productId = row.id as string;
+    const name = row.name as string;
     const rawCategoryId = (row.category_id as string | null) ?? null;
     const categoryId =
       rawCategoryId && categoryNames.has(rawCategoryId) ? rawCategoryId : null;
-    return {
+    const categoryName = categoryId ? categoryNames.get(categoryId) ?? null : null;
+    const isActive = Boolean(row.is_active);
+    availabilityProducts.push({
       id: productId,
-      name: row.name as string,
+      name,
+      categoryName,
+      isActive,
+    });
+    if (!isActive) continue;
+    products.push({
+      id: productId,
+      name,
       categoryId,
-      categoryName: categoryId ? categoryNames.get(categoryId) ?? null : null,
+      categoryName,
       basePrice: Number(row.base_price ?? 0),
       variants: variantsByProduct.get(productId) ?? [],
       groups: groupsByProduct.get(productId) ?? [],
-    };
-  });
+    });
+  }
 
+  const canManageAvailability =
+    session.permissions.includes(PERMISSIONS.productsAvailability) ||
+    session.permissions.includes(PERMISSIONS.productsManage);
   const ok = typeof params.ok === "string" ? params.ok : null;
   const error = typeof params.error === "string" ? params.error : null;
 
@@ -215,6 +230,7 @@ async function KasirContent({
           </div>
           <PosClient
             products={products}
+            availabilityProducts={availabilityProducts}
             categories={categories}
             charges={{
               taxRate: storeSettings.taxRate,
@@ -223,6 +239,7 @@ async function KasirContent({
             canApproveDiscounts={session.permissions.includes(
               PERMISSIONS.discountsApprove,
             )}
+            canManageAvailability={canManageAvailability}
             qrisImage={qrisImage}
           />
         </>

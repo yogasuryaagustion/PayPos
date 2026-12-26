@@ -3,6 +3,7 @@ export const PERMISSIONS = {
   usersManage: "users.manage",
   productsView: "products.view",
   productsManage: "products.manage",
+  productsAvailability: "products.availability",
   posUse: "pos.use",
   ordersView: "orders.view",
   ordersManage: "orders.manage",

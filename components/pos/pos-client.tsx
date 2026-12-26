@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { previewVoucher } from "@/app/actions/discounts";
 import { createOrder } from "@/app/actions/pos";
+import { QuickAvailabilityButton } from "@/components/menu/quick-availability";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { InlineAlert } from "@/components/ui/flash";
@@ -24,6 +25,7 @@ import {
   computeVoucherDiscount,
   type DiscountType,
 } from "@/lib/discounts/calc";
+import type { AvailabilityProduct } from "@/lib/menu/availability";
 import { computeOrderCharges, formatRate } from "@/lib/pos/charges";
 import type { OrderType, PaymentMethod } from "@/lib/pos/order";
 import type {
@@ -127,15 +129,19 @@ function QrisCode({
 
 export function PosClient({
   products,
+  availabilityProducts,
   categories,
   charges,
   canApproveDiscounts,
+  canManageAvailability,
   qrisImage,
 }: {
   products: PosProduct[];
+  availabilityProducts: AvailabilityProduct[];
   categories: PosCategory[];
   charges: PosCharges;
   canApproveDiscounts: boolean;
+  canManageAvailability: boolean;
   qrisImage: string | null;
 }) {
   const [cart, setCart] = useState<CartLine[]>([]);
@@ -438,15 +444,20 @@ export function PosClient({
     <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_360px] lg:items-start">
       <section className="space-y-4">
         <div className="ios-card space-y-3 p-4">
-          <div className="relative">
-            <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-ios-gray" />
-            <Input
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="Cari produk…"
-              aria-label="Cari produk"
-              className="h-11 bg-white/60 pl-10 text-[14px]"
-            />
+          <div className="flex items-center gap-2">
+            <div className="relative min-w-0 flex-1">
+              <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-ios-gray" />
+              <Input
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="Cari produk…"
+                aria-label="Cari produk"
+                className="h-11 bg-white/60 pl-10 text-[14px]"
+              />
+            </div>
+            {canManageAvailability ? (
+              <QuickAvailabilityButton products={availabilityProducts} />
+            ) : null}
           </div>
           <div className="flex gap-2 overflow-x-auto pb-1">
             <button

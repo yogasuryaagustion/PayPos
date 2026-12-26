@@ -4,6 +4,7 @@ import Link from "next/link";
 import { KitchenBoard } from "@/components/kitchen/kitchen-board";
 import { PERMISSIONS } from "@/lib/auth/permissions";
 import { requirePermission } from "@/lib/auth/session";
+import type { AvailabilityProduct } from "@/lib/menu/availability";
 import type { KitchenItem, KitchenOrder } from "@/lib/pos/kitchen";
 import type { OrderStatus, OrderType } from "@/lib/pos/order";
 import { createClient } from "@/lib/supabase/server";
@@ -37,16 +38,25 @@ type KitchenItemRow = {
 async function KitchenContent() {
   const session = await requirePermission(PERMISSIONS.kitchenView);
   const canUseOrders = session.permissions.includes(PERMISSIONS.ordersView);
+  const canManageAvailability =
+    session.permissions.includes(PERMISSIONS.productsAvailability) ||
+    session.permissions.includes(PERMISSIONS.productsManage);
   const supabase = await createClient();
 
-  const { data: ordersData } = await supabase
-    .from("orders")
-    .select(
-      "id, order_number, order_type, table_number, customer_name, notes, status, created_at, order_items(id, product_name, category_name, item_type, variant_name, quantity, note, sort_order, order_item_modifiers(id, modifier_name, price))",
-    )
-    .in("status", ["pending", "preparing", "ready"])
-    .order("created_at", { ascending: true })
-    .limit(60);
+  const [{ data: ordersData }, { data: productsData }] = await Promise.all([
+    supabase
+      .from("orders")
+      .select(
+        "id, order_number, order_type, table_number, customer_name, notes, status, created_at, order_items(id, product_name, category_name, item_type, variant_name, quantity, note, sort_order, order_item_modifiers(id, modifier_name, price))",
+      )
+      .in("status", ["pending", "preparing", "ready"])
+      .order("created_at", { ascending: true })
+      .limit(60),
+    supabase
+      .from("products")
+      .select("id, name, is_active, category:categories(name)")
+      .order("name"),
+  ]);
 
   const orders: KitchenOrder[] = (ordersData ?? []).map((row) => {
     const itemRows = (
@@ -81,6 +91,22 @@ async function KitchenContent() {
     };
   });
 
+  const availabilityProducts: AvailabilityProduct[] = (productsData ?? []).map(
+    (row) => {
+      const relation = row.category as
+        | { name?: string }
+        | { name?: string }[]
+        | null;
+      const category = Array.isArray(relation) ? relation[0] : relation;
+      return {
+        id: row.id as string,
+        name: row.name as string,
+        categoryName: category?.name ?? null,
+        isActive: Boolean(row.is_active),
+      };
+    },
+  );
+
   return (
     <div className="space-y-6">
       <header className="flex flex-wrap items-end justify-between gap-3">
@@ -103,7 +129,12 @@ async function KitchenContent() {
         ) : null}
       </header>
 
-      <KitchenBoard orders={orders} now={new Date().toISOString()} />
+      <KitchenBoard
+        orders={orders}
+        now={new Date().toISOString()}
+        products={availabilityProducts}
+        canManageAvailability={canManageAvailability}
+      />
     </div>
   );
 }

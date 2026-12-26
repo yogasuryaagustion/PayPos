@@ -7,7 +7,10 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "check:prod": "node scripts/check-production-env.mjs",
+    "backup:db": "bash scripts/backup-supabase.sh",
+    "restore:drill": "bash scripts/restore-backup-drill.sh"
   },
   "dependencies": {
     "@hookform/resolvers": "^7.0.26",
