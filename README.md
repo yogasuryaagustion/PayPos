@@ -7,7 +7,7 @@ Dibangun dengan Next.js 16 (App Router), Supabase (Postgres + Auth + Realtime), 
 
 1. **Fondasi** — autentikasi Supabase, peran (admin, manajer, kasir, dapur), izin granular, RLS.
 2. **Menu** — kategori, produk, variasi, grup topping, harga.
-3. **Kasir** — keranjang, dine-in/takeaway, pesanan, sesi kas, struk cetak.
+3. **Kasir** — keranjang, dine-in/takeaway, pesanan, sesi kas, struk cetak otomatis setelah pesanan baru tersimpan dan lunas.
 4. **Dapur** — layar pesanan realtime, suara notifikasi pesanan baru, tombol cepat menu habis, status persiapan, pemisahan makanan/minuman.
 5. **Inventaris & pembayaran** — bahan baku, resep produk, pergerakan stok otomatis dari pesanan, pembayaran tunai dan QRIS.
 6. **Analitik & produksi** — laporan penjualan dan keuangan dengan filter tanggal, rekonsiliasi sesi kas, header keamanan, indeks performa, halaman error, dan panduan deploy.
@@ -22,6 +22,10 @@ Dibangun dengan Next.js 16 (App Router), Supabase (Postgres + Auth + Realtime), 
 15. **Laporan lanjutan & ekspor** — margin per menu dari resep × HPP, analisis jam sibuk, ringkasan diskon dan piutang, ringkasan harian pemilik yang dapat dibagikan lewat WhatsApp atau disalin, serta ekspor CSV untuk pesanan, item, dan sesi kas (`/laporan/ekspor`).
 16. **Jejak audit diperluas** — mencatat perubahan menu, harga, stok, kas, diskon, voucher, pembayaran, pengguna, dan pengaturan selain pembatalan dan refund.
 17. **QRIS toko** — admin dapat mengunggah gambar QRIS (PNG, JPG, atau WebP, maksimal 1 MB) di Pengaturan. Gambar QRIS tampil di layar kasir pada metode QRIS dan split, serta di struk pesanan yang memiliki pembayaran QRIS.
+18. **Bahan terbuang & food cost aktual** — catat bahan rusak, kedaluwarsa, tumpah, atau kelebihan porsi dengan pengurangan stok otomatis dan jejak audit. Laporan food cost aktual menambahkan nilai bahan terbuang dan selisih kurang stok opname ke HPP teoretis resep, lengkap dengan food cost % dan ekspor CSV.
+19. **Layar kunci PIN & ganti kasir cepat** — kasir dapat membuat PIN 4–6 digit setelah memverifikasi kata sandi akun. Layar kasir terkunci otomatis setelah 5 menit tanpa aktivitas atau lewat tombol **Kunci layar**. Di layar terkunci, kasir membuka layar dengan PIN sendiri atau memilih kasir lain dan memasukkan PIN kasir tujuan untuk memindahkan sesi tablet. PIN salah 5 kali mengunci layar selama 5 menit; PIN disimpan sebagai hash scrypt dan perubahan kasir tercatat di jejak audit.
+20. **Biaya operasional & laba bersih sederhana** — catat sewa tempat, gaji, listrik & air, gas, kemasan, perlengkapan, perawatan, promosi, dan biaya lain lewat halaman **Biaya operasional**, lengkap dengan jejak audit dan ekspor CSV. Laporan menambahkan kartu **Laba bersih sederhana** = penjualan bersih − food cost aktual − biaya operasional, beserta rincian per kategori dan ekspor CSV laba bersih.
+21. **Peringatan otomatis bahan resep habis** — saat stok bahan aktif yang dipakai resep mencapai nol, sistem otomatis mendeteksi menu aktif yang terdampak. Dasbor, kasir, dapur, dan inventaris menampilkan peringatan bahan habis beserta menu terdampaknya. Di kasir, menu terdampak ditandai **Bahan habis** dan tidak bisa dipesan sampai stok bahan diisi; menu tersedia lagi otomatis setelah stok bertambah.
 
 ## Persyaratan
 
@@ -38,7 +42,7 @@ Dibangun dengan Next.js 16 (App Router), Supabase (Postgres + Auth + Realtime), 
 
 2. Salin `.env.example` menjadi `.env.local`, lalu isi nilai Supabase dan akun admin awal.
 
-3. Terapkan semua migrasi di `supabase/migrations/` secara berurutan (`0001` sampai `0014`) ke database Supabase.
+3. Terapkan semua migrasi di `supabase/migrations/` secara berurutan (`0001` sampai `0019`) ke database Supabase.
 
 4. Buat akun administrator pertama:
 
@@ -80,6 +84,10 @@ Dibangun dengan Next.js 16 (App Router), Supabase (Postgres + Auth + Realtime), 
 - Riwayat audit hanya untuk peran dengan izin `audit.view` (admin dan manajer).
 - Kelola voucher memakai izin `discounts.manage` dan persetujuan diskon manual memakai izin `discounts.approve` (admin dan manajer). Kasir tetap dapat memakai voucher aktif.
 - Ekspor CSV laporan mengikuti izin `reports.view` (admin dan manajer).
+- Pencatatan bahan terbuang memakai izin `inventory.manage` (admin dan manajer). Rekap food cost aktual mengikuti izin `reports.view`.
+- Pencatatan dan penghapusan biaya operasional memakai izin `expenses.manage` (admin dan manajer). Tabel `operating_expenses` hanya bisa dibaca klien dengan izin `expenses.manage` atau `reports.view`; perubahan data hanya lewat server action. Laba bersih sederhana dihitung dari penjualan bersih dikurangi food cost aktual dan biaya operasional pada rentang tanggal laporan.
+- Peringatan bahan resep habis dihitung otomatis dari bahan aktif berstok nol atau kurang yang dipakai resep menu aktif. Fungsi baca `menu_stock_alerts()` hanya mengembalikan nama menu dan bahan terdampak, dan dipakai semua peran operasional. Pesanan untuk menu terdampak ditolak di server sampai stok bahan tersedia kembali. Tidak ada perubahan status menu yang disimpan; menu kembali tersedia otomatis saat stok bahan diisi.
+- Layar kunci PIN, atur PIN, dan ganti kasir cepat memakai izin `pos.use` (admin, manajer, kasir). Tabel `cashier_pins` tidak dapat dibaca atau ditulis langsung oleh klien; hanya server action dengan service role yang mengelola hash PIN. Daftar kasir tujuan ganti cepat hanya memuat akun aktif dengan izin `pos.use` yang sudah mengatur PIN. Reset sandi, penonaktifan akun, atau perubahan peran tanpa `pos.use` menghapus PIN akun tersebut.
 - Setiap pengguna aktif dari semua peran dapat membuka `/ganti-sandi` untuk mengganti sandinya sendiri dan wajib memasukkan sandi saat ini.
 - Reset sandi pengguna lain hanya untuk peran dengan izin `users.manage` (admin). Pengguna yang direset wajib mengganti sandi sementara saat masuk berikutnya. Akun yang dibuat lewat menu Pengguna juga wajib mengganti sandi saat pertama masuk.
 
@@ -186,7 +194,7 @@ bash scripts/restore-backup-drill.sh backups/paypos-20261225-143801
 
 Skrip membuat database sementara `paypos_restore_drill`, memulihkan skema dan data, membandingkan jumlah baris setiap tabel dengan `counts.tsv`, lalu menghapus database sementara. Jika ada selisih, skrip gagal dengan kode keluar bukan nol.
 
-Untuk pemulihan bencana ke proyek Supabase baru: terapkan migrasi `0001`–`0014`, siapkan akun admin, pulihkan `public.dump` dan akun auth dengan bantuan administrator database, lalu jalankan uji restore dan cek aplikasi per peran. Jangan menjalankan restore ke database produksi tanpa persetujuan dan backup terbaru.
+Untuk pemulihan bencana ke proyek Supabase baru: terapkan migrasi `0001`–`0019`, siapkan akun admin, pulihkan `public.dump` dan akun auth dengan bantuan administrator database, lalu jalankan uji restore dan cek aplikasi per peran. Jangan menjalankan restore ke database produksi tanpa persetujuan dan backup terbaru.
 
 ### Daftar periksa sebelum produksi
 

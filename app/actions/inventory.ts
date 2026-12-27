@@ -12,7 +12,8 @@ import {
   roundQuantity,
   type MovementType,
 } from "@/lib/inventory/format";
-import { UUID_RE } from "@/lib/menu/format";
+import { isWasteReason, WASTE_REASON_LABEL } from "@/lib/inventory/waste";
+import { formatRupiah, UUID_RE } from "@/lib/menu/format";
 import { createAdminClient } from "@/lib/supabase/admin";
 
 export type FormState = { error?: string; success?: string };
@@ -263,6 +264,9 @@ export async function updateInventoryItem(formData: FormData) {
 
   revalidatePath("/inventaris/opname");
   revalidatePath("/inventaris/belanja");
+  revalidatePath("/kasir");
+  revalidatePath("/dapur");
+  revalidatePath("/dashboard");
   finish("Bahan diperbarui.");
 }
 
@@ -386,8 +390,169 @@ export async function recordStockMovement(
   revalidatePath(PATH);
   revalidatePath("/inventaris/belanja");
   revalidatePath("/inventaris/opname");
+  revalidatePath("/kasir");
+  revalidatePath("/dapur");
+  revalidatePath("/dashboard");
   return {
     success: `${labels[type]} untuk ${item.name}. Stok sekarang ${formatQuantity(next)} ${item.unit}.`,
+  };
+}
+
+const wasteSchema = z.object({
+  itemId: z.string().regex(UUID_RE, { error: "Pilih bahan terlebih dahulu." }),
+  quantity: quantitySchema,
+  reason: z
+    .string()
+    .refine(isWasteReason, { error: "Alasan bahan terbuang tidak valid." }),
+  note: noteSchema,
+});
+
+/** Records wasted stock: reduces stock, stores the waste row, and logs the movement. */
+export async function recordStockWaste(
+  _prev: FormState,
+  formData: FormData,
+): Promise<FormState> {
+  const session = await canManage();
+  if (!session) return { error: NO_ACCESS };
+
+  const parsed = wasteSchema.safeParse({
+    itemId: String(formData.get("itemId") ?? ""),
+    quantity: quantityFrom(formData, "quantity"),
+    reason: String(formData.get("reason") ?? ""),
+    note: String(formData.get("note") ?? ""),
+  });
+  if (!parsed.success) return { error: firstIssue(parsed.error) };
+  if (!isWasteReason(parsed.data.reason)) {
+    return { error: "Alasan bahan terbuang tidak valid." };
+  }
+  const reason = parsed.data.reason;
+  const note = parsed.data.note.trim();
+  if (reason === "other" && note.length < 2) {
+    return { error: "Isi catatan singkat untuk alasan lainnya." };
+  }
+
+  const itemId = parsed.data.itemId;
+  const qty = roundQuantity(parsed.data.quantity);
+  const admin = createAdminClient();
+  const { data: item } = await admin
+    .from("inventory_items")
+    .select("id, name, unit, stock, unit_cost, is_active")
+    .eq("id", itemId)
+    .maybeSingle();
+
+  if (!item) return { error: "Bahan tidak ditemukan." };
+  if (!item.is_active) {
+    return {
+      error: "Bahan ini nonaktif. Tidak bisa dicatat sebagai bahan terbuang.",
+    };
+  }
+
+  const current = roundQuantity(Number(item.stock ?? 0));
+  if (qty > current + 0.0001) {
+    return {
+      error: `Stok ${item.name} tidak cukup. Tersisa ${formatQuantity(current)} ${item.unit}.`,
+    };
+  }
+  const next = roundQuantity(current - qty);
+  const unitCost = Math.max(0, Math.round(Number(item.unit_cost ?? 0)));
+  const totalCost = Math.round(qty * unitCost);
+  if (totalCost > 2_000_000_000) {
+    return { error: "Nilai bahan terbuang terlalu besar." };
+  }
+  const reasonLabel = WASTE_REASON_LABEL[reason];
+
+  const { data: updated, error: updateError } = await admin
+    .from("inventory_items")
+    .update({ stock: next })
+    .eq("id", itemId)
+    .eq("stock", item.stock)
+    .select("id")
+    .maybeSingle();
+  if (updateError || !updated) {
+    return {
+      error: "Stok bahan ini baru berubah. Muat ulang halaman lalu coba lagi.",
+    };
+  }
+
+  const restoreStock = async () => {
+    await admin
+      .from("inventory_items")
+      .update({ stock: current })
+      .eq("id", itemId);
+  };
+
+  const { data: waste, error: wasteError } = await admin
+    .from("inventory_waste")
+    .insert({
+      inventory_item_id: itemId,
+      quantity: qty,
+      reason,
+      note: note || null,
+      unit_cost: unitCost,
+      total_cost: totalCost,
+      stock_before: current,
+      stock_after: next,
+      created_by: session.user.id,
+      created_by_name: actorName(session),
+    })
+    .select("id")
+    .single();
+  if (wasteError || !waste) {
+    await restoreStock();
+    return { error: "Gagal mencatat bahan terbuang. Coba lagi." };
+  }
+
+  const { error: movementError } = await admin.from("stock_movements").insert({
+    inventory_item_id: itemId,
+    movement_type: "out",
+    quantity: -qty,
+    stock_after: next,
+    note: `Bahan terbuang (${reasonLabel})${note ? `: ${note}` : ""}`,
+    reference_type: "waste",
+    reference_id: waste.id,
+    created_by: session.user.id,
+    created_by_name: actorName(session),
+  });
+  if (movementError) {
+    await admin.from("inventory_waste").delete().eq("id", waste.id);
+    await restoreStock();
+    return {
+      error: "Gagal mencatat pergerakan stok bahan terbuang. Coba lagi.",
+    };
+  }
+
+  await writeAuditLog(admin, {
+    action: "stock",
+    actorId: session.user.id,
+    actorName: actorName(session),
+    reason: `Bahan terbuang: ${item.name} ${formatQuantity(qty)} ${item.unit} (${reasonLabel})${note ? `. Catatan: ${note}` : ""}. Nilai ${formatRupiah(totalCost)}, stok ${formatQuantity(current)} → ${formatQuantity(next)} ${item.unit}.`,
+    amount: totalCost,
+    entityType: "waste",
+    entityLabel: item.name as string,
+    details: {
+      wasteId: waste.id as string,
+      itemId,
+      quantity: qty,
+      unit: item.unit,
+      reason,
+      unitCost,
+      totalCost,
+      stockBefore: current,
+      stockAfter: next,
+      note: note || null,
+    },
+  });
+
+  revalidatePath("/inventaris/terbuang");
+  revalidatePath(PATH);
+  revalidatePath("/inventaris/belanja");
+  revalidatePath("/inventaris/opname");
+  revalidatePath("/kasir");
+  revalidatePath("/dapur");
+  revalidatePath("/dashboard");
+  revalidatePath("/laporan");
+  return {
+    success: `Bahan terbuang tercatat: ${formatQuantity(qty)} ${item.unit} ${item.name} (${reasonLabel}) senilai ${formatRupiah(totalCost)}. Stok sekarang ${formatQuantity(next)} ${item.unit}.`,
   };
 }
 
@@ -493,6 +658,8 @@ export async function recordStockPurchase(
   revalidatePath(PATH);
   revalidatePath("/inventaris/belanja");
   revalidatePath("/inventaris/opname");
+  revalidatePath("/kasir");
+  revalidatePath("/dapur");
   revalidatePath("/dashboard");
   revalidatePath("/laporan");
   return {
@@ -645,6 +812,8 @@ export async function saveStockOpname(
   revalidatePath(PATH);
   revalidatePath("/inventaris/opname");
   revalidatePath("/inventaris/belanja");
+  revalidatePath("/kasir");
+  revalidatePath("/dapur");
   revalidatePath("/dashboard");
   return {
     success: `Stok opname disimpan. ${changes.length} bahan disesuaikan.`,
@@ -727,6 +896,9 @@ export async function addRecipeItem(
 
   revalidatePath(PATH);
   revalidatePath("/laporan");
+  revalidatePath("/kasir");
+  revalidatePath("/dapur");
+  revalidatePath("/dashboard");
   return { success: "Bahan ditambahkan ke resep." };
 }
 
@@ -790,6 +962,9 @@ export async function updateRecipeItem(formData: FormData) {
   });
 
   revalidatePath("/laporan");
+  revalidatePath("/kasir");
+  revalidatePath("/dapur");
+  revalidatePath("/dashboard");
   finish("Jumlah bahan resep diperbarui.");
 }
 
@@ -847,5 +1022,8 @@ export async function deleteRecipeItem(formData: FormData) {
   });
 
   revalidatePath("/laporan");
+  revalidatePath("/kasir");
+  revalidatePath("/dapur");
+  revalidatePath("/dashboard");
   finish("Bahan resep dihapus.");
 }

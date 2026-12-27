@@ -1,5 +1,9 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
+import {
+  TABLET_LOCK_COOKIE,
+  isTabletLocked,
+} from "./lib/auth/lock-state";
 
 export async function proxy(request: NextRequest) {
   let response = NextResponse.next({ request });
@@ -32,19 +36,34 @@ export async function proxy(request: NextRequest) {
 
   const pathname = request.nextUrl.pathname;
   const isLogin = pathname === "/login";
+  const isLockScreen = pathname === "/kunci";
+  const locked = isTabletLocked(
+    request.cookies.get(TABLET_LOCK_COOKIE)?.value,
+  );
 
-  if (!user && !isLogin) {
+  function redirectTo(target: string) {
     const url = request.nextUrl.clone();
-    url.pathname = "/login";
+    url.pathname = target;
     url.search = "";
     return NextResponse.redirect(url);
   }
 
+  if (!user && !isLogin) {
+    return redirectTo("/login");
+  }
+
   if (user && isLogin) {
-    const url = request.nextUrl.clone();
-    url.pathname = "/dashboard";
-    url.search = "";
-    return NextResponse.redirect(url);
+    return redirectTo(locked ? "/kunci" : "/dashboard");
+  }
+
+  // While the tablet is locked, only the lock screen and its actions are
+  // reachable. The lock cookie is cleared by unlock, cashier switch, and logout.
+  if (user && locked && !isLockScreen) {
+    return redirectTo("/kunci");
+  }
+
+  if (user && !locked && isLockScreen) {
+    return redirectTo("/kasir");
   }
 
   return response;

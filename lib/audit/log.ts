@@ -11,7 +11,8 @@ export type AuditAction =
   | "voucher"
   | "payment"
   | "user"
-  | "settings";
+  | "settings"
+  | "expense";
 
 export type AuditInput = {
   action: AuditAction;

@@ -34,6 +34,7 @@ const ACTION_LABEL: Record<string, string> = {
   payment: "Pembayaran",
   user: "Pengguna",
   settings: "Pengaturan",
+  expense: "Biaya operasional",
 };
 
 const ACTION_BADGE: Record<string, string> = {
@@ -48,6 +49,7 @@ const ACTION_BADGE: Record<string, string> = {
   payment: "bg-ios-blue-soft text-ios-blue",
   user: "bg-ios-purple/10 text-ios-purple",
   settings: "bg-ios-fill-strong text-ios-secondary",
+  expense: "bg-ios-orange/15 text-[#b25e00]",
 };
 
 const PAGE_SIZE = 100;

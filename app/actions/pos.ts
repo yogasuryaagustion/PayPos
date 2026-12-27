@@ -13,6 +13,7 @@ import {
 } from "@/lib/discounts/calc";
 import { applyOrderStock } from "@/lib/inventory/stock";
 import { formatRupiah, UUID_RE } from "@/lib/menu/format";
+import { getMenuStockAlerts } from "@/lib/menu/stock-alerts";
 import {
   cashMovementEffect,
   isCashMovementType,
@@ -460,6 +461,19 @@ export async function createOrder(
   }
 
   const productIds = Array.from(new Set(data.items.map((item) => item.productId)));
+
+  const stockAlerts = await getMenuStockAlerts(admin);
+  const blockedAlert = stockAlerts.find((alert) =>
+    productIds.includes(alert.productId),
+  );
+  if (blockedAlert) {
+    const missing = blockedAlert.ingredients
+      .map((ingredient) => ingredient.name)
+      .join(", ");
+    return {
+      error: `Bahan resep habis untuk ${blockedAlert.productName} (${missing}). Isi stok bahan terlebih dahulu atau muat ulang halaman kasir.`,
+    };
+  }
 
   const [
     { data: productsData },
@@ -977,6 +991,7 @@ export async function createOrder(
   revalidatePath("/pesanan");
   revalidatePath("/dashboard");
   revalidatePath("/inventaris");
+  revalidatePath("/dapur");
   revalidatePath("/laporan");
   revalidatePath("/diskon");
 
@@ -1254,6 +1269,7 @@ export async function updateOrderStatus(formData: FormData) {
     });
 
     revalidatePath("/inventaris");
+    revalidatePath("/dapur");
     revalidatePath("/pesanan");
     revalidatePath(path);
     revalidatePath("/kasir/sesi");
@@ -1325,6 +1341,7 @@ export async function updateOrderStatus(formData: FormData) {
   revalidatePath("/pesanan");
   revalidatePath(path);
   revalidatePath("/kasir/sesi");
+  revalidatePath("/dapur");
   revalidatePath("/laporan");
   revalidatePath("/dashboard");
   redirect(

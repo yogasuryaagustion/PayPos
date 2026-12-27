@@ -185,14 +185,17 @@ export async function resetUserPassword(
     return { error: "Gagal mereset kata sandi. Coba lagi." };
   }
 
+  // A reset password invalidates any old tablet PIN for this account.
+  await admin.from("cashier_pins").delete().eq("user_id", target.id);
+
   await writeAuditLog(admin, {
     action: "user",
     actorId: session.user.id,
     actorName: actorLabel(session.profile),
-    reason: `Kata sandi ${(target.email as string) || target.id} direset. Pengguna wajib mengganti sandi saat masuk berikutnya.`,
+    reason: `Kata sandi ${(target.email as string) || target.id} direset. Pengguna wajib mengganti sandi saat masuk berikutnya. PIN kasir dihapus.`,
     entityType: "user",
     entityLabel: (target.email as string) || (target.id as string),
-    details: { userId: target.id },
+    details: { userId: target.id, cashierPinCleared: true },
   });
 
   revalidatePath("/pengguna");
@@ -202,7 +205,7 @@ export async function resetUserPassword(
       ? " Aktifkan akun agar pengguna bisa masuk."
       : "";
   return {
-    success: `Kata sandi ${targetEmail} direset. Pengguna wajib mengganti sandi saat masuk berikutnya.${inactiveNote}`,
+    success: `Kata sandi ${targetEmail} direset. Pengguna wajib mengganti sandi saat masuk berikutnya. PIN kasir akun tersebut dihapus.${inactiveNote}`,
   };
 }
 
@@ -242,15 +245,26 @@ export async function setUserRole(formData: FormData) {
 
   if (error) back("Gagal menyimpan peran. Coba lagi.", "error");
 
+  const { data: rolePermission } = await admin
+    .from("role_permissions")
+    .select("permission_id")
+    .eq("role_id", roleId)
+    .eq("permission_id", PERMISSIONS.posUse)
+    .maybeSingle();
+  const pinCleared = !rolePermission;
+  if (pinCleared) {
+    await admin.from("cashier_pins").delete().eq("user_id", userId);
+  }
+
   const label = (target?.email as string) || userId;
   await writeAuditLog(admin, {
     action: "user",
     actorId: session.user.id,
     actorName: actorLabel(session.profile),
-    reason: `Peran ${label} diubah dari ${previousRole || "-"} menjadi ${roleId}.`,
+    reason: `Peran ${label} diubah dari ${previousRole || "-"} menjadi ${roleId}.${pinCleared ? " PIN kasir dihapus karena peran baru tidak punya akses kasir." : ""}`,
     entityType: "user",
     entityLabel: label,
-    details: { userId, previousRole, newRole: roleId },
+    details: { userId, previousRole, newRole: roleId, cashierPinCleared: pinCleared },
   });
 
   revalidatePath("/pengguna");
@@ -285,15 +299,19 @@ export async function toggleUserActive(formData: FormData) {
 
   if (error) back("Gagal mengubah status pengguna.", "error");
 
+  if (!nextActive) {
+    await admin.from("cashier_pins").delete().eq("user_id", userId);
+  }
+
   const label = (target?.email as string) || userId;
   await writeAuditLog(admin, {
     action: "user",
     actorId: session.user.id,
     actorName: actorLabel(session.profile),
-    reason: `Akun ${label} ${nextActive ? "diaktifkan" : "dinonaktifkan"}.`,
+    reason: `Akun ${label} ${nextActive ? "diaktifkan" : "dinonaktifkan"}.${!nextActive ? " PIN kasir dihapus." : ""}`,
     entityType: "user",
     entityLabel: label,
-    details: { userId, isActive: nextActive },
+    details: { userId, isActive: nextActive, cashierPinCleared: !nextActive },
   });
 
   revalidatePath("/pengguna");

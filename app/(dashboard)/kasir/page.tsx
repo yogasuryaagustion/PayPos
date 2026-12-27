@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 import Link from "next/link";
 import { ReceiptText, Wallet } from "lucide-react";
+import { StockAlertBanner } from "@/components/menu/stock-alert-banner";
+import { CashierPinControls } from "@/components/pos/cashier-pin-controls";
 import { OpenCashSessionForm } from "@/components/pos/open-cash-session-form";
 import { PosClient } from "@/components/pos/pos-client";
 import { Flash } from "@/components/ui/flash";
@@ -10,6 +12,7 @@ import { requirePermission } from "@/lib/auth/session";
 import { formatDateTime } from "@/lib/pos/order";
 import { getStoreQrisImage, getStoreSettings } from "@/lib/settings/store";
 import type { AvailabilityProduct } from "@/lib/menu/availability";
+import { getMenuStockAlerts, stockIssueMap } from "@/lib/menu/stock-alerts";
 import type {
   PosCategory,
   PosModifierGroup,
@@ -51,6 +54,8 @@ async function KasirContent({
     { data: linksData },
     storeSettings,
     qrisImage,
+    { data: hasPinData },
+    stockAlerts,
   ] = await Promise.all([
     supabase
       .from("cash_sessions")
@@ -89,7 +94,11 @@ async function KasirContent({
     supabase.from("product_modifier_groups").select("product_id, group_id"),
     getStoreSettings(supabase),
     getStoreQrisImage(supabase),
+    supabase.rpc("has_cashier_pin"),
+    getMenuStockAlerts(supabase),
   ]);
+
+  const hasPin = hasPinData === true;
 
   const categories: PosCategory[] = (categoriesData ?? []).map((row) => ({
     id: row.id as string,
@@ -148,6 +157,7 @@ async function KasirContent({
     variantsByProduct.set(productId, list);
   }
 
+  const stockIssues = stockIssueMap(stockAlerts);
   const availabilityProducts: AvailabilityProduct[] = [];
   const products: PosProduct[] = [];
   for (const row of productsData ?? []) {
@@ -163,6 +173,7 @@ async function KasirContent({
       name,
       categoryName,
       isActive,
+      stockIssue: stockIssues.get(productId) ?? null,
     });
     if (!isActive) continue;
     products.push({
@@ -195,6 +206,7 @@ async function KasirContent({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <CashierPinControls hasPin={hasPin} />
           <Link
             href="/pesanan"
             className="inline-flex h-11 items-center gap-2 rounded-full border border-white/85 bg-white/55 px-5 text-[14px] font-semibold text-ios-label shadow-[0_8px_18px_-12px_rgba(60,80,150,0.45)] transition hover:bg-white/80"
@@ -214,6 +226,26 @@ async function KasirContent({
 
       <Flash ok={ok} error={error} />
 
+      <StockAlertBanner
+        alerts={stockAlerts}
+        showAction={session.permissions.includes(PERMISSIONS.inventoryView)}
+      />
+
+      {!hasPin ? (
+        <div className="ios-card flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 text-[13px] text-ios-secondary">
+          <span>
+            Atur PIN 4–6 digit agar layar kasir bisa dikunci dan kasir bisa
+            diganti cepat di tablet ini.
+          </span>
+          <Link
+            href="/atur-pin"
+            className="font-semibold text-ios-blue hover:underline"
+          >
+            Atur PIN
+          </Link>
+        </div>
+      ) : null}
+
       {cashSession ? (
         <>
           <div className="ios-card flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 text-[13px] font-semibold text-[#14833b]">
@@ -226,11 +258,23 @@ async function KasirContent({
             <span>
               Kasir:{" "}
               {session.profile.full_name || session.profile.email || "Kasir"}
+              {hasPin ? (
+                <>
+                  {" · "}
+                  <Link
+                    href="/atur-pin"
+                    className="font-semibold text-ios-blue hover:underline"
+                  >
+                    Ubah PIN
+                  </Link>
+                </>
+              ) : null}
             </span>
           </div>
           <PosClient
             products={products}
             availabilityProducts={availabilityProducts}
+            stockAlerts={stockAlerts}
             categories={categories}
             charges={{
               taxRate: storeSettings.taxRate,

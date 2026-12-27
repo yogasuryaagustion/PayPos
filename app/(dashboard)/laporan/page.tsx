@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import Link from "next/link";
+import { Trash2, Wallet } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardDescription, CardTitle } from "@/components/ui/card";
@@ -8,8 +9,25 @@ import { Input } from "@/components/ui/input";
 import { PERMISSIONS } from "@/lib/auth/permissions";
 import { requirePermission } from "@/lib/auth/session";
 import { cn } from "@/lib/cn";
+import {
+  EXPENSE_CATEGORY_BADGE,
+  EXPENSE_CATEGORY_LABEL,
+  isExpenseCategory,
+  type ExpenseCategory,
+} from "@/lib/expenses/constants";
+import { formatQuantity } from "@/lib/inventory/format";
+import {
+  isWasteReason,
+  WASTE_REASON_BADGE,
+  type WasteReason,
+} from "@/lib/inventory/waste";
 import { formatRupiah, UUID_RE } from "@/lib/menu/format";
 import { summarizeCashMovements } from "@/lib/pos/cash";
+import {
+  summarizeFoodCost,
+  type FoodCostWasteInput,
+} from "@/lib/reports/food-cost";
+import { summarizeNetProfit } from "@/lib/reports/net-profit";
 import { formatDateTime } from "@/lib/pos/order";
 import {
   addDays,
@@ -100,7 +118,7 @@ async function ReportsContent({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const [, params] = await Promise.all([
+  const [session, params] = await Promise.all([
     requirePermission(PERMISSIONS.reportsView),
     searchParams,
   ]);
@@ -183,7 +201,10 @@ async function ReportsContent({
     paymentResults,
     { data: recipeData },
     { data: inventoryData },
+    { data: wasteData },
+    { data: opnameAdjustmentsData },
     { data: cashMovementsData },
+    { data: expensesData },
   ] = await Promise.all([
     Promise.all(
       chunks.map((chunk) =>
@@ -206,13 +227,39 @@ async function ReportsContent({
     supabase
       .from("product_recipe_items")
       .select("product_id, inventory_item_id, quantity"),
-    supabase.from("inventory_items").select("id, unit_cost"),
+    supabase.from("inventory_items").select("id, name, unit, unit_cost"),
+    supabase
+      .from("inventory_waste")
+      .select(
+        "id, inventory_item_id, quantity, reason, note, unit_cost, total_cost, created_by_name, created_at",
+      )
+      .gte("created_at", startIso)
+      .lte("created_at", endIso)
+      .order("created_at", { ascending: false })
+      .limit(1000),
+    supabase
+      .from("stock_movements")
+      .select("inventory_item_id, quantity")
+      .eq("reference_type", "opname")
+      .gte("created_at", startIso)
+      .lte("created_at", endIso)
+      .limit(2000),
     sessionIds.length > 0
       ? supabase
           .from("cash_movements")
           .select("cash_session_id, movement_type, amount")
           .in("cash_session_id", sessionIds)
       : Promise.resolve({ data: [] }),
+    supabase
+      .from("operating_expenses")
+      .select(
+        "id, expense_date, category, amount, note, created_by_name, created_at",
+      )
+      .gte("expense_date", from)
+      .lte("expense_date", to)
+      .order("expense_date", { ascending: false })
+      .order("created_at", { ascending: false })
+      .limit(1000),
   ]);
 
   const orderItems: OrderItemRow[] = itemResults.flatMap(({ data }) =>
@@ -242,6 +289,15 @@ async function ReportsContent({
     (inventoryData ?? []).map((row) => [
       row.id as string,
       Number(row.unit_cost ?? 0),
+    ]),
+  );
+  const inventoryMetaById = new Map(
+    (inventoryData ?? []).map((row) => [
+      row.id as string,
+      {
+        name: String(row.name ?? "Bahan"),
+        unit: String(row.unit ?? ""),
+      },
     ]),
   );
   const recipeByProduct = new Map<
@@ -387,6 +443,79 @@ async function ReportsContent({
   const totalHpp = marginEntries.reduce((sum, entry) => sum + entry.hpp, 0);
   const itemRevenue = marginEntries.reduce((sum, entry) => sum + entry.revenue, 0);
   const grossMargin = itemRevenue - totalHpp;
+  const missingRecipeCount = marginEntries.filter(
+    (entry) => !entry.hasRecipe,
+  ).length;
+
+  const wasteRows: FoodCostWasteInput[] = (wasteData ?? []).map((row) => {
+    const itemId = row.inventory_item_id as string;
+    const meta = inventoryMetaById.get(itemId);
+    return {
+      id: row.id as string,
+      inventoryItemId: itemId,
+      itemName: meta?.name ?? "Bahan",
+      unit: meta?.unit ?? "",
+      quantity: Number(row.quantity ?? 0),
+      unitCost: Number(row.unit_cost ?? 0),
+      totalCost: Number(row.total_cost ?? 0),
+      reason: (isWasteReason(row.reason) ? row.reason : "other") as WasteReason,
+      note: (row.note as string | null) ?? null,
+      createdByName: String(row.created_by_name ?? "") || "Pengguna",
+      createdAt: row.created_at as string,
+    };
+  });
+  const opnameAdjustments = (opnameAdjustmentsData ?? []).map((row) => ({
+    inventoryItemId: row.inventory_item_id as string,
+    quantity: Number(row.quantity ?? 0),
+  }));
+  const foodCost = summarizeFoodCost({
+    theoreticalHpp: totalHpp,
+    itemRevenue,
+    waste: wasteRows,
+    opnameAdjustments,
+    unitCostByItem: costByInventory,
+  });
+
+  const operatingExpenseRows = (expensesData ?? []).map((row) => ({
+    id: row.id as string,
+    expenseDate: String(row.expense_date ?? ""),
+    category: isExpenseCategory(row.category)
+      ? row.category
+      : ("other" as ExpenseCategory),
+    amount: Number(row.amount ?? 0),
+    note: (row.note as string | null) ?? null,
+    createdByName: String(row.created_by_name ?? "") || "Pengguna",
+  }));
+  const operatingExpenseTotal = operatingExpenseRows.reduce(
+    (sum, row) => sum + row.amount,
+    0,
+  );
+  const expenseCategoryMap = new Map<
+    ExpenseCategory,
+    { count: number; amount: number }
+  >();
+  for (const row of operatingExpenseRows) {
+    const entry = expenseCategoryMap.get(row.category) ?? {
+      count: 0,
+      amount: 0,
+    };
+    entry.count += 1;
+    entry.amount += row.amount;
+    expenseCategoryMap.set(row.category, entry);
+  }
+  const expenseCategoryRows = Array.from(expenseCategoryMap.entries())
+    .map(([category, entry]) => ({
+      category,
+      label: EXPENSE_CATEGORY_LABEL[category],
+      badge: EXPENSE_CATEGORY_BADGE[category],
+      ...entry,
+    }))
+    .sort((a, b) => b.amount - a.amount);
+  const netProfit = summarizeNetProfit({
+    netSales,
+    actualFoodCost: foodCost.actualFoodCost,
+    operatingExpenses: operatingExpenseTotal,
+  });
 
   // Busy hours (Asia/Jakarta).
   const hourBuckets = Array.from({ length: 24 }, (_, hour) => ({
@@ -590,6 +719,9 @@ async function ReportsContent({
           {[
             { jenis: "pesanan", label: "Pesanan" },
             { jenis: "item", label: "Item & margin" },
+            { jenis: "foodcost", label: "Food cost" },
+            { jenis: "laba", label: "Laba bersih" },
+            { jenis: "biaya", label: "Biaya operasional" },
             { jenis: "sesi", label: "Sesi kas" },
           ].map((option) => (
             <a
@@ -627,7 +759,7 @@ async function ReportsContent({
         />
       </section>
 
-      <div className="grid gap-4 lg:grid-cols-5">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-5">
         <Card className="lg:col-span-3">
           <CardTitle>Penjualan harian</CardTitle>
           <CardDescription>
@@ -793,7 +925,7 @@ async function ReportsContent({
         )}
       </Card>
 
-      <div className="grid gap-4 lg:grid-cols-5">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-5">
         <Card className="lg:col-span-3">
           <CardTitle>Produk terlaris</CardTitle>
           <CardDescription>
@@ -871,6 +1003,39 @@ async function ReportsContent({
               <dd>{formatRupiah(totalHpp)}</dd>
             </div>
             <div className="flex justify-between gap-2">
+              <dt className="text-ios-secondary">Bahan terbuang</dt>
+              <dd>{formatRupiah(foodCost.wasteTotal)}</dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-ios-secondary">Selisih kurang stok opname</dt>
+              <dd>{formatRupiah(foodCost.opnameShortageCost)}</dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-ios-secondary">Food cost aktual</dt>
+              <dd className="font-semibold">
+                {formatRupiah(foodCost.actualFoodCost)}
+              </dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-ios-secondary">Food cost aktual %</dt>
+              <dd>{foodCost.foodCostPercent.toLocaleString("id-ID")}%</dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-ios-secondary">Biaya operasional</dt>
+              <dd>{formatRupiah(operatingExpenseTotal)}</dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-ios-secondary">Laba bersih (sederhana)</dt>
+              <dd
+                className={cn(
+                  "font-semibold",
+                  netProfit.netProfit >= 0 ? "text-[#1f8f3f]" : "text-ios-red",
+                )}
+              >
+                {formatRupiah(netProfit.netProfit)}
+              </dd>
+            </div>
+            <div className="flex justify-between gap-2">
               <dt className="text-ios-secondary">Margin kotor item (estimasi)</dt>
               <dd>{formatRupiah(grossMargin)}</dd>
             </div>
@@ -919,6 +1084,322 @@ async function ReportsContent({
           </p>
         </Card>
       </div>
+
+      <Card>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <CardTitle>Laba bersih sederhana</CardTitle>
+            <CardDescription>
+              Penjualan bersih dikurangi food cost aktual dan biaya operasional
+              toko pada rentang ini.
+            </CardDescription>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href={`/laporan/ekspor?jenis=laba&dari=${from}&sampai=${to}`}
+              download
+              className="inline-flex h-9 items-center rounded-full border border-white/85 bg-white/55 px-4 text-[13px] font-semibold text-ios-label shadow-[0_8px_18px_-12px_rgba(60,80,150,0.45)] transition hover:bg-white/80"
+            >
+              Ekspor CSV
+            </Link>
+            {session.permissions.includes(PERMISSIONS.expensesManage) ? (
+              <Link
+                href="/biaya"
+                className="inline-flex h-9 items-center gap-1.5 rounded-full border border-white/85 bg-white/55 px-4 text-[13px] font-semibold text-ios-label shadow-[0_8px_18px_-12px_rgba(60,80,150,0.45)] transition hover:bg-white/80"
+              >
+                <Wallet className="h-3.5 w-3.5" />
+                Catat biaya
+              </Link>
+            ) : null}
+          </div>
+        </div>
+
+        <div className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="rounded-[20px] border border-white/65 bg-white/25 p-4">
+            <p className="text-[12px] font-medium text-ios-secondary">
+              Penjualan bersih
+            </p>
+            <p className="mt-1.5 text-[22px] leading-tight font-bold tracking-[-0.03em]">
+              {formatRupiah(netSales)}
+            </p>
+            <p className="mt-1 text-[12px] text-ios-gray">
+              Setelah diskon pesanan
+            </p>
+          </div>
+          <div className="rounded-[20px] border border-white/65 bg-white/25 p-4">
+            <p className="text-[12px] font-medium text-ios-secondary">
+              Food cost aktual
+            </p>
+            <p className="mt-1.5 text-[22px] leading-tight font-bold tracking-[-0.03em]">
+              {formatRupiah(foodCost.actualFoodCost)}
+            </p>
+            <p className="mt-1 text-[12px] text-ios-gray">
+              Resep + bahan terbuang + selisih opname
+            </p>
+          </div>
+          <div className="rounded-[20px] border border-white/65 bg-white/25 p-4">
+            <p className="text-[12px] font-medium text-ios-secondary">
+              Biaya operasional
+            </p>
+            <p className="mt-1.5 text-[22px] leading-tight font-bold tracking-[-0.03em] text-[#b25e00]">
+              {formatRupiah(operatingExpenseTotal)}
+            </p>
+            <p className="mt-1 text-[12px] text-ios-gray">
+              {operatingExpenseRows.length} catatan biaya
+            </p>
+          </div>
+          <div className="rounded-[20px] border border-white/65 bg-white/25 p-4">
+            <p className="text-[12px] font-medium text-ios-secondary">
+              Laba bersih
+            </p>
+            <p
+              className={cn(
+                "mt-1.5 text-[22px] leading-tight font-bold tracking-[-0.03em]",
+                netProfit.netProfit >= 0 ? "text-[#1f8f3f]" : "text-ios-red",
+              )}
+            >
+              {formatRupiah(netProfit.netProfit)}
+            </p>
+            <p className="mt-1 text-[12px] text-ios-gray">
+              {netProfit.netProfit >= 0 ? "Margin" : "Rugi"}{" "}
+              {Math.abs(netProfit.netProfitPercent).toLocaleString("id-ID")}%
+              {" "}dari penjualan bersih
+            </p>
+          </div>
+        </div>
+
+        {expenseCategoryRows.length > 0 ? (
+          <div className="mt-4 rounded-[20px] border border-white/65 bg-white/25 p-4">
+            <p className="text-[14px] font-semibold">
+              Rincian biaya operasional
+            </p>
+            <ul className="mt-3 grid gap-2.5 sm:grid-cols-2">
+              {expenseCategoryRows.map((row) => {
+                const share =
+                  operatingExpenseTotal > 0
+                    ? Math.round((row.amount / operatingExpenseTotal) * 100)
+                    : 0;
+                return (
+                  <li
+                    key={row.category}
+                    className="flex items-center justify-between gap-2 text-[13px]"
+                  >
+                    <span className="flex flex-wrap items-center gap-1.5">
+                      <Badge className={row.badge}>{row.label}</Badge>
+                      <span className="text-[12px] text-ios-secondary">
+                        {row.count} catatan
+                      </span>
+                    </span>
+                    <span className="shrink-0 text-right font-semibold">
+                      {formatRupiah(row.amount)}
+                      <span className="block text-[11px] font-medium text-ios-secondary">
+                        {share}%
+                      </span>
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        ) : (
+          <p className="mt-4 rounded-2xl border border-white/60 bg-white/25 px-4 py-5 text-center text-[13px] text-ios-secondary">
+            Belum ada biaya operasional pada rentang ini. Catat sewa, gaji,
+            listrik, gas, kemasan, dan biaya lain lewat halaman Biaya
+            operasional agar laba bersih dihitung lengkap.
+          </p>
+        )}
+
+        <div className="mt-3 space-y-1.5 text-[12px] leading-relaxed text-ios-secondary">
+          <p>
+            <span className="font-semibold text-ios-label">
+              Laba bersih = penjualan bersih − food cost aktual − biaya
+              operasional.
+            </span>{" "}
+            Ini estimasi sederhana; pajak penghasilan, cicilan, dan penyusutan
+            belum dihitung.
+          </p>
+          {missingRecipeCount > 0 ? (
+            <p>
+              {missingRecipeCount} menu terjual belum punya resep sehingga
+              HPP-nya dihitung Rp 0 dan laba bisa tampak lebih besar.
+            </p>
+          ) : null}
+        </div>
+      </Card>
+
+      <Card>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <CardTitle>Food cost aktual</CardTitle>
+            <CardDescription>
+              Food cost teoretis dihitung dari resep × HPP bahan. Food cost
+              aktual menambahkan nilai bahan terbuang dan selisih kurang stok
+              opname. Persentase memakai pendapatan item sebelum diskon
+              pesanan.
+            </CardDescription>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href={`/laporan/ekspor?jenis=foodcost&dari=${from}&sampai=${to}`}
+              download
+              className="inline-flex h-9 items-center rounded-full border border-white/85 bg-white/55 px-4 text-[13px] font-semibold text-ios-label shadow-[0_8px_18px_-12px_rgba(60,80,150,0.45)] transition hover:bg-white/80"
+            >
+              Ekspor CSV
+            </Link>
+            <Link
+              href="/inventaris/terbuang"
+              className="inline-flex h-9 items-center gap-1.5 rounded-full border border-white/85 bg-white/55 px-4 text-[13px] font-semibold text-ios-label shadow-[0_8px_18px_-12px_rgba(60,80,150,0.45)] transition hover:bg-white/80"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Catat bahan terbuang
+            </Link>
+          </div>
+        </div>
+
+        <div className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="rounded-[20px] border border-white/65 bg-white/25 p-4">
+            <p className="text-[12px] font-medium text-ios-secondary">
+              HPP teoretis (resep)
+            </p>
+            <p className="mt-1.5 text-[22px] leading-tight font-bold tracking-[-0.03em]">
+              {formatRupiah(foodCost.theoreticalHpp)}
+            </p>
+            <p className="mt-1 text-[12px] text-ios-gray">
+              {foodCost.theoreticalPercent.toLocaleString("id-ID")}% dari
+              pendapatan item
+            </p>
+          </div>
+          <div className="rounded-[20px] border border-white/65 bg-white/25 p-4">
+            <p className="text-[12px] font-medium text-ios-secondary">
+              Bahan terbuang
+            </p>
+            <p className="mt-1.5 text-[22px] leading-tight font-bold tracking-[-0.03em] text-ios-red">
+              {formatRupiah(foodCost.wasteTotal)}
+            </p>
+            <p className="mt-1 text-[12px] text-ios-gray">
+              {foodCost.wasteCount} catatan · HPP saat dicatat
+            </p>
+          </div>
+          <div className="rounded-[20px] border border-white/65 bg-white/25 p-4">
+            <p className="text-[12px] font-medium text-ios-secondary">
+              Selisih kurang opname
+            </p>
+            <p className="mt-1.5 text-[22px] leading-tight font-bold tracking-[-0.03em]">
+              {formatRupiah(foodCost.opnameShortageCost)}
+            </p>
+            <p className="mt-1 text-[12px] text-ios-gray">
+              {foodCost.opnameShortageCount} bahan · HPP saat ini
+            </p>
+          </div>
+          <div className="rounded-[20px] border border-white/65 bg-white/25 p-4">
+            <p className="text-[12px] font-medium text-ios-secondary">
+              Food cost aktual
+            </p>
+            <p className="mt-1.5 text-[22px] leading-tight font-bold tracking-[-0.03em]">
+              {formatRupiah(foodCost.actualFoodCost)}
+            </p>
+            <p className="mt-1 text-[12px] text-ios-gray">
+              {foodCost.foodCostPercent.toLocaleString("id-ID")}% dari
+              pendapatan item
+            </p>
+          </div>
+        </div>
+
+        <div className="mt-3 space-y-1.5 text-[12px] leading-relaxed text-ios-secondary">
+          <p>
+            Tambahan di luar resep:{" "}
+            <span className="font-semibold text-ios-label">
+              {formatRupiah(foodCost.extraCost)}
+            </span>{" "}
+            ({foodCost.extraPercent.toLocaleString("id-ID")}% dari pendapatan
+            item).
+          </p>
+          {foodCost.opnameSurplusCost > 0 ? (
+            <p>
+              Kelebihan stok opname {formatRupiah(foodCost.opnameSurplusCost)}{" "}
+              tidak dikurangkan dari food cost aktual.
+            </p>
+          ) : null}
+          {missingRecipeCount > 0 ? (
+            <p>
+              {missingRecipeCount} menu terjual belum punya resep sehingga HPP
+              teoretisnya dihitung Rp 0.
+            </p>
+          ) : null}
+        </div>
+
+        {foodCost.byItem.length > 0 ? (
+          <div className="mt-5 grid gap-4 lg:grid-cols-5">
+            <div className="rounded-[20px] border border-white/65 bg-white/25 p-4 lg:col-span-3">
+              <p className="text-[14px] font-semibold">Bahan terbuang</p>
+              <div className="mt-3 overflow-x-auto">
+                <table className="w-full min-w-[260px] text-left text-[13px]">
+                  <thead>
+                    <tr className="border-b border-white/55 text-[12px] text-ios-secondary">
+                      <th className="py-2 pr-3 font-medium">Bahan</th>
+                      <th className="py-2 pr-3 text-right font-medium">Jumlah</th>
+                      <th className="py-2 text-right font-medium">Nilai</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/50">
+                    {foodCost.byItem.slice(0, 10).map((row) => (
+                      <tr key={row.inventoryItemId}>
+                        <td className="py-2.5 pr-3">
+                          <span className="font-semibold">{row.itemName}</span>
+                          <span className="block text-[12px] text-ios-secondary">
+                            {row.count} catatan
+                          </span>
+                        </td>
+                        <td className="py-2.5 pr-3 text-right">
+                          {formatQuantity(row.quantity)} {row.unit}
+                        </td>
+                        <td className="py-2.5 text-right font-semibold">
+                          {formatRupiah(row.cost)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {foodCost.byItem.length > 10 ? (
+                <p className="mt-3 text-[12px] text-ios-secondary">
+                  Menampilkan 10 bahan dengan nilai terbuang teratas dari{" "}
+                  {foodCost.byItem.length} bahan. Unduh CSV untuk daftar
+                  lengkap.
+                </p>
+              ) : null}
+            </div>
+            <div className="rounded-[20px] border border-white/65 bg-white/25 p-4 lg:col-span-2">
+              <p className="text-[14px] font-semibold">Alasan terbuang</p>
+              <ul className="mt-3 space-y-2.5">
+                {foodCost.byReason.map((row) => (
+                  <li
+                    key={row.reason}
+                    className="flex items-center justify-between gap-2 text-[13px]"
+                  >
+                    <span className="flex flex-wrap items-center gap-1.5">
+                      <Badge className={WASTE_REASON_BADGE[row.reason]}>
+                        {row.label}
+                      </Badge>
+                      <span className="text-[12px] text-ios-secondary">
+                        {row.count} catatan
+                      </span>
+                    </span>
+                    <span className="shrink-0 font-semibold">
+                      {formatRupiah(row.cost)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        ) : (
+          <p className="mt-5 rounded-2xl border border-white/60 bg-white/25 px-4 py-6 text-center text-[13px] text-ios-secondary">
+            Belum ada bahan terbuang pada rentang ini. Catat lewat halaman
+            Bahan terbuang agar nilainya masuk food cost aktual.
+          </p>
+        )}
+      </Card>
 
       <Card className="p-0">
         <div className="px-5 pt-5 pb-4">
@@ -1144,7 +1625,7 @@ function ReportsSkeleton() {
           />
         ))}
       </div>
-      <div className="grid gap-4 lg:grid-cols-5">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-5">
         <div className="h-[260px] animate-pulse rounded-[26px] bg-white/45 lg:col-span-3" />
         <div className="h-[260px] animate-pulse rounded-[26px] bg-white/45 lg:col-span-2" />
       </div>

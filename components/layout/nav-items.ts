@@ -9,6 +9,7 @@ import {
   ShoppingCart,
   Tag,
   Users,
+  Wallet,
   UtensilsCrossed,
   type LucideIcon,
 } from "lucide-react";
@@ -90,6 +91,12 @@ export const NAV_SECTIONS: NavSection[] = [
         label: "Laporan",
         icon: BarChart3,
         permission: PERMISSIONS.reportsView,
+      },
+      {
+        href: "/biaya",
+        label: "Biaya operasional",
+        icon: Wallet,
+        permission: PERMISSIONS.expensesManage,
       },
       {
         href: "/riwayat-audit",

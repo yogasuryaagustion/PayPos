@@ -1,9 +1,24 @@
 import { getSession } from "@/lib/auth/session";
 import { PERMISSIONS } from "@/lib/auth/permissions";
 import { isDiscountType } from "@/lib/discounts/calc";
+import {
+  EXPENSE_CATEGORY_LABEL,
+  isExpenseCategory,
+  type ExpenseCategory,
+} from "@/lib/expenses/constants";
+import {
+  isWasteReason,
+  WASTE_REASON_LABEL,
+} from "@/lib/inventory/waste";
 import { formatDateTime, PAYMENT_METHOD_LABEL, type OrderPaymentMethod } from "@/lib/pos/order";
 import {
+  summarizeFoodCost,
+  type FoodCostWasteInput,
+} from "@/lib/reports/food-cost";
+import { summarizeNetProfit } from "@/lib/reports/net-profit";
+import {
   addDays,
+  formatDateLabel,
   isValidDateStr,
   jakartaToday,
 } from "@/lib/reports/date";
@@ -304,6 +319,416 @@ export async function GET(request: Request) {
     return csvResponse(`laporan-item-${from}-${to}.csv`, rows);
   }
 
+  if (jenis === "foodcost") {
+    const [
+      { data: ordersData },
+      { data: wasteData },
+      { data: opnameData },
+      { data: recipeData },
+      { data: inventoryData },
+    ] = await Promise.all([
+      supabase
+        .from("orders")
+        .select("id")
+        .gte("created_at", startIso)
+        .lte("created_at", endIso)
+        .not("status", "in", "(cancelled,refunded)")
+        .order("created_at", { ascending: true })
+        .limit(5000),
+      supabase
+        .from("inventory_waste")
+        .select(
+          "id, inventory_item_id, quantity, reason, note, unit_cost, total_cost, created_by_name, created_at",
+        )
+        .gte("created_at", startIso)
+        .lte("created_at", endIso)
+        .order("created_at", { ascending: false })
+        .limit(5000),
+      supabase
+        .from("stock_movements")
+        .select("inventory_item_id, quantity")
+        .eq("reference_type", "opname")
+        .gte("created_at", startIso)
+        .lte("created_at", endIso)
+        .limit(5000),
+      supabase
+        .from("product_recipe_items")
+        .select("product_id, inventory_item_id, quantity"),
+      supabase.from("inventory_items").select("id, name, unit, unit_cost"),
+    ]);
+
+    const orderIds = (ordersData ?? []).map((row) => row.id as string);
+    const itemResults = await Promise.all(
+      chunkIds(orderIds).map((chunk) =>
+        supabase
+          .from("order_items")
+          .select("product_id, quantity, line_total")
+          .in("order_id", chunk),
+      ),
+    );
+
+    const inventoryById = new Map(
+      (inventoryData ?? []).map((row) => [
+        row.id as string,
+        {
+          name: String(row.name ?? "Bahan"),
+          unit: String(row.unit ?? ""),
+          unitCost: Number(row.unit_cost ?? 0),
+        },
+      ]),
+    );
+    const costByItem = new Map(
+      Array.from(inventoryById.entries()).map(([id, item]) => [
+        id,
+        item.unitCost,
+      ]),
+    );
+    const recipeByProduct = new Map<
+      string,
+      { inventoryItemId: string; quantity: number }[]
+    >();
+    for (const row of recipeData ?? []) {
+      const productId = row.product_id as string;
+      const list = recipeByProduct.get(productId) ?? [];
+      list.push({
+        inventoryItemId: row.inventory_item_id as string,
+        quantity: Number(row.quantity ?? 0),
+      });
+      recipeByProduct.set(productId, list);
+    }
+
+    let itemRevenue = 0;
+    let theoreticalHpp = 0;
+    for (const result of itemResults) {
+      for (const item of result.data ?? []) {
+        const quantity = Number(item.quantity ?? 0);
+        itemRevenue += Number(item.line_total ?? 0);
+        const productId = (item.product_id as string | null) ?? null;
+        const recipe = productId ? (recipeByProduct.get(productId) ?? []) : [];
+        if (recipe.length === 0) continue;
+        const unitHpp = recipe.reduce(
+          (sum, row) =>
+            sum +
+            Math.round(row.quantity * (costByItem.get(row.inventoryItemId) ?? 0)),
+          0,
+        );
+        theoreticalHpp += Math.round(unitHpp * quantity);
+      }
+    }
+
+    const wasteRows: FoodCostWasteInput[] = (wasteData ?? []).map((row) => {
+      const itemId = row.inventory_item_id as string;
+      const meta = inventoryById.get(itemId);
+      return {
+        id: row.id as string,
+        inventoryItemId: itemId,
+        itemName: meta?.name ?? "Bahan",
+        unit: meta?.unit ?? "",
+        quantity: Number(row.quantity ?? 0),
+        unitCost: Number(row.unit_cost ?? 0),
+        totalCost: Number(row.total_cost ?? 0),
+        reason: isWasteReason(row.reason) ? row.reason : "other",
+        note: (row.note as string | null) ?? null,
+        createdByName: String(row.created_by_name ?? "") || "Pengguna",
+        createdAt: row.created_at as string,
+      };
+    });
+
+    const summary = summarizeFoodCost({
+      theoreticalHpp,
+      itemRevenue,
+      waste: wasteRows,
+      opnameAdjustments: (opnameData ?? []).map((row) => ({
+        inventoryItemId: row.inventory_item_id as string,
+        quantity: Number(row.quantity ?? 0),
+      })),
+      unitCostByItem: costByItem,
+    });
+
+    const rows: unknown[][] = [
+      ["Laporan Food Cost Aktual", `${from} s.d. ${to}`],
+      [],
+      ["Komponen", "Nilai"],
+      ["Pendapatan item (sebelum diskon)", Math.round(itemRevenue)],
+      ["HPP teoretis (resep)", summary.theoreticalHpp],
+      ["Bahan terbuang", summary.wasteTotal],
+      ["Selisih kurang stok opname", summary.opnameShortageCost],
+      ["Kelebihan stok opname (tidak dikurangkan)", summary.opnameSurplusCost],
+      ["Food cost aktual", summary.actualFoodCost],
+      ["Food cost teoretis %", summary.theoreticalPercent],
+      ["Food cost aktual %", summary.foodCostPercent],
+      [],
+      ["Rincian bahan terbuang"],
+      [
+        "Tanggal",
+        "Bahan",
+        "Satuan",
+        "Jumlah",
+        "Alasan",
+        "HPP per satuan",
+        "Total nilai",
+        "Catatan",
+        "Dicatat oleh",
+      ],
+      ...wasteRows.map((row) => [
+        formatDateTime(row.createdAt),
+        row.itemName,
+        row.unit,
+        row.quantity,
+        WASTE_REASON_LABEL[row.reason],
+        row.unitCost,
+        row.totalCost,
+        row.note ?? "",
+        row.createdByName,
+      ]),
+      [],
+      ["Rekap bahan terbuang"],
+      ["Bahan", "Satuan", "Jumlah", "Nilai"],
+      ...summary.byItem.map((row) => [
+        row.itemName,
+        row.unit,
+        row.quantity,
+        row.cost,
+      ]),
+      [],
+      ["Rekap alasan terbuang"],
+      ["Alasan", "Jumlah catatan", "Nilai"],
+      ...summary.byReason.map((row) => [row.label, row.count, row.cost]),
+    ];
+    return csvResponse(`laporan-food-cost-${from}-${to}.csv`, rows);
+  }
+
+  if (jenis === "biaya" || jenis === "laba") {
+    const { data: expensesData } = await supabase
+      .from("operating_expenses")
+      .select(
+        "id, expense_date, category, amount, note, created_by_name, created_at",
+      )
+      .gte("expense_date", from)
+      .lte("expense_date", to)
+      .order("expense_date", { ascending: true })
+      .order("created_at", { ascending: true })
+      .limit(5000);
+
+    const expenseRows = (expensesData ?? []).map((row) => ({
+      expenseDate: String(row.expense_date ?? ""),
+      category: isExpenseCategory(row.category)
+        ? row.category
+        : ("other" as ExpenseCategory),
+      amount: Number(row.amount ?? 0),
+      note: String(row.note ?? ""),
+      createdByName: String(row.created_by_name ?? ""),
+    }));
+    const operatingExpenses = expenseRows.reduce(
+      (sum, row) => sum + row.amount,
+      0,
+    );
+
+    if (jenis === "biaya") {
+      const rows: unknown[][] = [
+        ["Laporan Biaya Operasional", `${from} s.d. ${to}`],
+        [],
+        ["Tanggal", "Kategori", "Keterangan", "Jumlah", "Dicatat oleh"],
+        ...expenseRows.map((row) => [
+          formatDateLabel(row.expenseDate),
+          EXPENSE_CATEGORY_LABEL[row.category],
+          row.note,
+          row.amount,
+          row.createdByName,
+        ]),
+        [],
+        ["Total", "", "", operatingExpenses, ""],
+      ];
+      return csvResponse(`laporan-biaya-${from}-${to}.csv`, rows);
+    }
+
+    const [
+      { data: ordersData },
+      { data: wasteData },
+      { data: opnameData },
+      { data: recipeData },
+      { data: inventoryData },
+    ] = await Promise.all([
+      supabase
+        .from("orders")
+        .select("id, total")
+        .gte("created_at", startIso)
+        .lte("created_at", endIso)
+        .not("status", "in", "(cancelled,refunded)")
+        .order("created_at", { ascending: true })
+        .limit(5000),
+      supabase
+        .from("inventory_waste")
+        .select(
+          "id, inventory_item_id, quantity, reason, note, unit_cost, total_cost, created_by_name, created_at",
+        )
+        .gte("created_at", startIso)
+        .lte("created_at", endIso)
+        .order("created_at", { ascending: false })
+        .limit(5000),
+      supabase
+        .from("stock_movements")
+        .select("inventory_item_id, quantity")
+        .eq("reference_type", "opname")
+        .gte("created_at", startIso)
+        .lte("created_at", endIso)
+        .limit(5000),
+      supabase
+        .from("product_recipe_items")
+        .select("product_id, inventory_item_id, quantity"),
+      supabase.from("inventory_items").select("id, name, unit, unit_cost"),
+    ]);
+
+    const netSales = (ordersData ?? []).reduce(
+      (sum, row) => sum + Number(row.total ?? 0),
+      0,
+    );
+    const orderIds = (ordersData ?? []).map((row) => row.id as string);
+    const itemResults = await Promise.all(
+      chunkIds(orderIds).map((chunk) =>
+        supabase
+          .from("order_items")
+          .select("product_id, quantity, line_total")
+          .in("order_id", chunk),
+      ),
+    );
+
+    const inventoryById = new Map(
+      (inventoryData ?? []).map((row) => [
+        row.id as string,
+        {
+          name: String(row.name ?? "Bahan"),
+          unit: String(row.unit ?? ""),
+          unitCost: Number(row.unit_cost ?? 0),
+        },
+      ]),
+    );
+    const costByItem = new Map(
+      Array.from(inventoryById.entries()).map(([id, item]) => [
+        id,
+        item.unitCost,
+      ]),
+    );
+    const recipeByProduct = new Map<
+      string,
+      { inventoryItemId: string; quantity: number }[]
+    >();
+    for (const row of recipeData ?? []) {
+      const productId = row.product_id as string;
+      const list = recipeByProduct.get(productId) ?? [];
+      list.push({
+        inventoryItemId: row.inventory_item_id as string,
+        quantity: Number(row.quantity ?? 0),
+      });
+      recipeByProduct.set(productId, list);
+    }
+
+    let itemRevenue = 0;
+    let theoreticalHpp = 0;
+    for (const result of itemResults) {
+      for (const item of result.data ?? []) {
+        const quantity = Number(item.quantity ?? 0);
+        itemRevenue += Number(item.line_total ?? 0);
+        const productId = (item.product_id as string | null) ?? null;
+        const recipe = productId ? (recipeByProduct.get(productId) ?? []) : [];
+        if (recipe.length === 0) continue;
+        const unitHpp = recipe.reduce(
+          (sum, row) =>
+            sum +
+            Math.round(
+              row.quantity * (costByItem.get(row.inventoryItemId) ?? 0),
+            ),
+          0,
+        );
+        theoreticalHpp += Math.round(unitHpp * quantity);
+      }
+    }
+
+    const wasteRows: FoodCostWasteInput[] = (wasteData ?? []).map((row) => {
+      const itemId = row.inventory_item_id as string;
+      const meta = inventoryById.get(itemId);
+      return {
+        id: row.id as string,
+        inventoryItemId: itemId,
+        itemName: meta?.name ?? "Bahan",
+        unit: meta?.unit ?? "",
+        quantity: Number(row.quantity ?? 0),
+        unitCost: Number(row.unit_cost ?? 0),
+        totalCost: Number(row.total_cost ?? 0),
+        reason: isWasteReason(row.reason) ? row.reason : "other",
+        note: (row.note as string | null) ?? null,
+        createdByName: String(row.created_by_name ?? "") || "Pengguna",
+        createdAt: row.created_at as string,
+      };
+    });
+
+    const foodCost = summarizeFoodCost({
+      theoreticalHpp,
+      itemRevenue,
+      waste: wasteRows,
+      opnameAdjustments: (opnameData ?? []).map((row) => ({
+        inventoryItemId: row.inventory_item_id as string,
+        quantity: Number(row.quantity ?? 0),
+      })),
+      unitCostByItem: costByItem,
+    });
+    const summary = summarizeNetProfit({
+      netSales,
+      actualFoodCost: foodCost.actualFoodCost,
+      operatingExpenses,
+    });
+
+    const byCategory = new Map<
+      ExpenseCategory,
+      { count: number; amount: number }
+    >();
+    for (const row of expenseRows) {
+      const entry = byCategory.get(row.category) ?? { count: 0, amount: 0 };
+      entry.count += 1;
+      entry.amount += row.amount;
+      byCategory.set(row.category, entry);
+    }
+    const categoryRows = Array.from(byCategory.entries())
+      .map(([category, entry]) => ({
+        label: EXPENSE_CATEGORY_LABEL[category],
+        count: entry.count,
+        amount: entry.amount,
+      }))
+      .sort((a, b) => b.amount - a.amount)
+      .map((row) => [row.label, row.count, row.amount] as unknown[]);
+
+    const rows: unknown[][] = [
+      ["Laporan Laba Bersih Sederhana", `${from} s.d. ${to}`],
+      [],
+      ["Komponen", "Nilai"],
+      ["Penjualan bersih", summary.netSales],
+      ["Food cost aktual", summary.actualFoodCost],
+      ["Biaya operasional", summary.operatingExpenses],
+      ["Laba bersih sederhana", summary.netProfit],
+      ["Laba bersih %", summary.netProfitPercent],
+      [],
+      ["Rekap biaya operasional"],
+      ["Kategori", "Jumlah catatan", "Nilai"],
+      ...categoryRows,
+      [],
+      ["Rincian biaya operasional"],
+      ["Tanggal", "Kategori", "Keterangan", "Jumlah", "Dicatat oleh"],
+      ...expenseRows.map((row) => [
+        formatDateLabel(row.expenseDate),
+        EXPENSE_CATEGORY_LABEL[row.category],
+        row.note,
+        row.amount,
+        row.createdByName,
+      ]),
+      [],
+      [
+        "Catatan",
+        "Laba bersih = penjualan bersih - food cost aktual - biaya operasional. Estimasi sederhana; pajak penghasilan, cicilan, dan penyusutan belum dihitung.",
+      ],
+    ];
+    return csvResponse(`laporan-laba-bersih-${from}-${to}.csv`, rows);
+  }
+
   if (jenis === "sesi") {
     const { data: sessionsData } = await supabase
       .from("cash_sessions")
@@ -447,7 +872,7 @@ export async function GET(request: Request) {
     return csvResponse(`laporan-sesi-${from}-${to}.csv`, rows);
   }
 
-  return new Response("Jenis ekspor tidak dikenal. Pakai pesanan, item, atau sesi.", {
+  return new Response("Jenis ekspor tidak dikenal. Pakai pesanan, item, foodcost, laba, biaya, atau sesi.", {
     status: 400,
     headers: { "Content-Type": "text/plain; charset=utf-8" },
   });

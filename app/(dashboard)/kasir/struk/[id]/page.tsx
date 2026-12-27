@@ -4,6 +4,7 @@ import Link from "next/link";
 import Image from "next/image";
 import { notFound } from "next/navigation";
 import { ArrowLeft, Plus } from "lucide-react";
+import { AutoPrintReceipt } from "@/components/pos/auto-print-receipt";
 import { PrintButton } from "@/components/pos/print-button";
 import { Flash } from "@/components/ui/flash";
 import { PERMISSIONS } from "@/lib/auth/permissions";
@@ -156,10 +157,15 @@ async function ReceiptContent({
         ? "split"
         : "cash";
   const isNew = query.baru === "1";
+  const shouldAutoPrint = isNew && paymentStatus === "paid";
   const hasQrisPayment = payments.some((payment) => payment.method === "qris");
 
   return (
     <div className="space-y-5">
+      {shouldAutoPrint ? (
+        <AutoPrintReceipt orderId={order.id as string} />
+      ) : null}
+
       <div className="print:hidden">
         <Link
           href="/kasir"
@@ -176,7 +182,7 @@ async function ReceiptContent({
             isNew
               ? remaining > 0
                 ? `Pesanan berhasil disimpan. Sisa tagihan Rp ${new Intl.NumberFormat("id-ID").format(remaining)}.`
-                : "Pesanan berhasil disimpan dan dibayar."
+                : "Pesanan berhasil disimpan dan dibayar. Struk dicetak otomatis."
               : null
           }
           error={null}

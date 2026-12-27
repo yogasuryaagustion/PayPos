@@ -15,6 +15,7 @@ export const PERMISSIONS = {
   discountsManage: "discounts.manage",
   discountsApprove: "discounts.approve",
   reportsView: "reports.view",
+  expensesManage: "expenses.manage",
   auditView: "audit.view",
   settingsManage: "settings.manage",
 } as const;

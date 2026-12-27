@@ -76,7 +76,7 @@ export function QuickAvailabilityButton({
   }
 
   async function toggle(product: AvailabilityProduct) {
-    if (pendingId) return;
+    if (pendingId || product.stockIssue) return;
     const nextActive = !product.isActive;
     setError(null);
     setSuccess(null);
@@ -100,7 +100,9 @@ export function QuickAvailabilityButton({
     }
   }
 
-  const availableCount = products.filter((item) => item.isActive).length;
+  const availableCount = products.filter(
+    (item) => item.isActive && !item.stockIssue,
+  ).length;
   const unavailableCount = products.length - availableCount;
   const q = query.trim().toLowerCase();
   const filtered = products.filter((item) => {
@@ -212,27 +214,52 @@ export function QuickAvailabilityButton({
                           <span
                             className={cn(
                               "inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold",
-                              item.isActive
+                              item.isActive && !item.stockIssue
                                 ? "bg-ios-green/15 text-[#1f8f3f]"
                                 : "bg-ios-red/10 text-ios-red",
                             )}
                           >
-                            {item.isActive ? "Tersedia" : "Habis"}
+                            {!item.isActive
+                              ? "Habis"
+                              : item.stockIssue
+                                ? "Bahan habis"
+                                : "Tersedia"}
                           </span>
                         </div>
+                        {item.stockIssue ? (
+                          <p className="mt-1 text-[12px] text-ios-red">
+                            Bahan habis: {item.stockIssue}. Tersedia lagi
+                            otomatis setelah stok diisi.
+                          </p>
+                        ) : null}
                       </div>
                       <Button
                         type="button"
-                        variant={item.isActive ? "danger" : "primary"}
+                        variant={
+                          item.stockIssue
+                            ? "secondary"
+                            : item.isActive
+                              ? "danger"
+                              : "primary"
+                        }
                         size="sm"
                         onClick={() => void toggle(item)}
-                        disabled={Boolean(pendingId)}
+                        disabled={Boolean(pendingId) || Boolean(item.stockIssue)}
+                        title={
+                          item.stockIssue
+                            ? "Otomatis tersedia lagi setelah stok bahan diisi"
+                            : undefined
+                        }
                         className="shrink-0"
                       >
                         {pendingId === item.id ? (
                           <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
                         ) : null}
-                        {item.isActive ? "Tandai habis" : "Tersedia"}
+                        {item.stockIssue
+                          ? "Menunggu stok"
+                          : item.isActive
+                            ? "Tandai habis"
+                            : "Tersedia"}
                       </Button>
                     </li>
                   ))}

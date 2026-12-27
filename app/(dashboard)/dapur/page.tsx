@@ -2,9 +2,11 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 import Link from "next/link";
 import { KitchenBoard } from "@/components/kitchen/kitchen-board";
+import { StockAlertBanner } from "@/components/menu/stock-alert-banner";
 import { PERMISSIONS } from "@/lib/auth/permissions";
 import { requirePermission } from "@/lib/auth/session";
 import type { AvailabilityProduct } from "@/lib/menu/availability";
+import { getMenuStockAlerts, stockIssueMap } from "@/lib/menu/stock-alerts";
 import type { KitchenItem, KitchenOrder } from "@/lib/pos/kitchen";
 import type { OrderStatus, OrderType } from "@/lib/pos/order";
 import { createClient } from "@/lib/supabase/server";
@@ -43,7 +45,8 @@ async function KitchenContent() {
     session.permissions.includes(PERMISSIONS.productsManage);
   const supabase = await createClient();
 
-  const [{ data: ordersData }, { data: productsData }] = await Promise.all([
+  const [{ data: ordersData }, { data: productsData }, stockAlerts] =
+    await Promise.all([
     supabase
       .from("orders")
       .select(
@@ -56,6 +59,7 @@ async function KitchenContent() {
       .from("products")
       .select("id, name, is_active, category:categories(name)")
       .order("name"),
+    getMenuStockAlerts(supabase),
   ]);
 
   const orders: KitchenOrder[] = (ordersData ?? []).map((row) => {
@@ -91,6 +95,7 @@ async function KitchenContent() {
     };
   });
 
+  const stockIssues = stockIssueMap(stockAlerts);
   const availabilityProducts: AvailabilityProduct[] = (productsData ?? []).map(
     (row) => {
       const relation = row.category as
@@ -98,11 +103,13 @@ async function KitchenContent() {
         | { name?: string }[]
         | null;
       const category = Array.isArray(relation) ? relation[0] : relation;
+      const productId = row.id as string;
       return {
-        id: row.id as string,
+        id: productId,
         name: row.name as string,
         categoryName: category?.name ?? null,
         isActive: Boolean(row.is_active),
+        stockIssue: stockIssues.get(productId) ?? null,
       };
     },
   );
@@ -128,6 +135,11 @@ async function KitchenContent() {
           </Link>
         ) : null}
       </header>
+
+      <StockAlertBanner
+        alerts={stockAlerts}
+        showAction={session.permissions.includes(PERMISSIONS.inventoryView)}
+      />
 
       <KitchenBoard
         orders={orders}

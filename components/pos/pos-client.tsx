@@ -1,7 +1,8 @@
 "use client";
 
-import { useMemo, useState, useTransition } from "react";
+import { useEffect, useMemo, useState, useTransition } from "react";
 import Image from "next/image";
+import { useRouter } from "next/navigation";
 import {
   Check,
   LoaderCircle,
@@ -26,6 +27,7 @@ import {
   type DiscountType,
 } from "@/lib/discounts/calc";
 import type { AvailabilityProduct } from "@/lib/menu/availability";
+import type { MenuStockAlert } from "@/lib/menu/stock-alerts";
 import { computeOrderCharges, formatRate } from "@/lib/pos/charges";
 import type { OrderType, PaymentMethod } from "@/lib/pos/order";
 import type {
@@ -130,6 +132,7 @@ function QrisCode({
 export function PosClient({
   products,
   availabilityProducts,
+  stockAlerts,
   categories,
   charges,
   canApproveDiscounts,
@@ -138,12 +141,24 @@ export function PosClient({
 }: {
   products: PosProduct[];
   availabilityProducts: AvailabilityProduct[];
+  stockAlerts: MenuStockAlert[];
   categories: PosCategory[];
   charges: PosCharges;
   canApproveDiscounts: boolean;
   canManageAvailability: boolean;
   qrisImage: string | null;
 }) {
+  const stockBlockedByProduct = useMemo(
+    () =>
+      new Map(
+        stockAlerts.map((alert) => [
+          alert.productId,
+          alert.ingredients.map((ingredient) => ingredient.name),
+        ]),
+      ),
+    [stockAlerts],
+  );
+  const router = useRouter();
   const [cart, setCart] = useState<CartLine[]>([]);
   const [orderType, setOrderType] = useState<OrderType>("dine_in");
   const [tableNumber, setTableNumber] = useState("");
@@ -167,6 +182,21 @@ export function PosClient({
   const [dialog, setDialog] = useState<DialogState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
+
+  // Keep recipe-stock warnings current while the POS stays open.
+  useEffect(() => {
+    const refreshIfVisible = () => {
+      if (document.visibilityState === "visible") router.refresh();
+    };
+    const timer = window.setInterval(refreshIfVisible, 20000);
+    window.addEventListener("focus", refreshIfVisible);
+    document.addEventListener("visibilitychange", refreshIfVisible);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refreshIfVisible);
+      document.removeEventListener("visibilitychange", refreshIfVisible);
+    };
+  }, [router]);
 
   const filteredProducts = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -206,6 +236,14 @@ export function PosClient({
   const paid = paidInput ? Number(paidInput.replace(/[^0-9]/g, "") || 0) : 0;
   const change = paid - total;
   const itemCount = cart.reduce((sum, line) => sum + line.quantity, 0);
+  const blockedCartLine = cart.find((line) =>
+    stockBlockedByProduct.has(line.productId),
+  );
+  const blockedCartMessage = blockedCartLine
+    ? `Bahan resep habis untuk ${blockedCartLine.productName} (${(
+        stockBlockedByProduct.get(blockedCartLine.productId) ?? []
+      ).join(", ")}). Hapus menu tersebut dari keranjang.`
+    : null;
 
   const splitCash = splitCashInput
     ? Number(splitCashInput.replace(/[^0-9]/g, "") || 0)
@@ -375,6 +413,10 @@ export function PosClient({
       setError("Keranjang masih kosong. Pilih produk terlebih dahulu.");
       return;
     }
+    if (blockedCartMessage) {
+      setError(blockedCartMessage);
+      return;
+    }
     if (discountBlocked) {
       setError(
         voucherInsufficient
@@ -501,34 +543,71 @@ export function PosClient({
             {filteredProducts.map((product) => {
               const hasOptions =
                 product.variants.length > 0 || product.groups.length > 0;
+              const missingIngredients = stockBlockedByProduct.get(product.id);
+              const isBlocked = Boolean(missingIngredients?.length);
               return (
                 <button
                   key={product.id}
                   type="button"
-                  onClick={() => setDialog({ product, editingKey: null })}
-                  className="ios-card flex cursor-pointer flex-col items-start gap-1.5 p-4 text-left transition hover:-translate-y-0.5 hover:shadow-ios-pop active:scale-[0.99]"
+                  disabled={isBlocked}
+                  aria-disabled={isBlocked}
+                  title={
+                    isBlocked
+                      ? `Bahan habis: ${(missingIngredients ?? []).join(", ")}`
+                      : undefined
+                  }
+                  onClick={() => {
+                    if (!isBlocked) setDialog({ product, editingKey: null });
+                  }}
+                  className={cn(
+                    "ios-card flex flex-col items-start gap-1.5 p-4 text-left transition",
+                    isBlocked
+                      ? "cursor-not-allowed opacity-65"
+                      : "cursor-pointer hover:-translate-y-0.5 hover:shadow-ios-pop active:scale-[0.99]",
+                  )}
                 >
                   <span className="text-[15px] leading-snug font-semibold">
                     {product.name}
                   </span>
-                  {product.categoryName ? (
-                    <span
-                      className={cn(
-                        "rounded-full px-2.5 py-0.5 text-[11px] font-semibold",
-                        product.categoryName.toLowerCase() === "minuman"
-                          ? "bg-ios-blue-soft text-ios-blue"
-                          : "bg-ios-orange/20 text-[#b25e00]",
-                      )}
-                    >
-                      {product.categoryName}
-                    </span>
-                  ) : null}
-                  <span className="mt-auto pt-2 text-[15px] font-bold text-ios-blue">
+                  <span className="flex flex-wrap items-center gap-1.5">
+                    {product.categoryName ? (
+                      <span
+                        className={cn(
+                          "rounded-full px-2.5 py-0.5 text-[11px] font-semibold",
+                          product.categoryName.toLowerCase() === "minuman"
+                            ? "bg-ios-blue-soft text-ios-blue"
+                            : "bg-ios-orange/20 text-[#b25e00]",
+                        )}
+                      >
+                        {product.categoryName}
+                      </span>
+                    ) : null}
+                    {isBlocked ? (
+                      <span className="rounded-full bg-ios-red/10 px-2.5 py-0.5 text-[11px] font-semibold text-ios-red">
+                        Bahan habis
+                      </span>
+                    ) : null}
+                  </span>
+                  <span
+                    className={cn(
+                      "mt-auto pt-2 text-[15px] font-bold",
+                      isBlocked ? "text-ios-red" : "text-ios-blue",
+                    )}
+                  >
                     {product.variants.length > 0 ? "Mulai " : ""}
                     {formatRupiah(startPrice(product))}
                   </span>
-                  <span className="text-[11px] text-ios-gray">
-                    {hasOptions ? "Ada variasi/topping" : "Tanpa variasi"}
+                  <span
+                    className={cn(
+                      "text-[11px]",
+                      isBlocked ? "font-medium text-ios-red" : "text-ios-gray",
+                    )}
+                  >
+                    {isBlocked
+                      ? `${(missingIngredients ?? []).join(", ")} habis`
+                      : hasOptions
+                        ? "Ada variasi/topping"
+                        : "Tanpa variasi"}
                   </span>
                 </button>
               );
@@ -1052,6 +1131,9 @@ export function PosClient({
           )}
         </div>
 
+        {blockedCartMessage ? (
+          <InlineAlert message={blockedCartMessage} />
+        ) : null}
         {error ? <InlineAlert message={error} /> : null}
 
         <Button
@@ -1060,6 +1142,7 @@ export function PosClient({
           disabled={
             pending ||
             cart.length === 0 ||
+            Boolean(blockedCartMessage) ||
             discountBlocked ||
             (paymentMethod === "cash" && paid < total) ||
             (paymentMethod === "split" &&
@@ -1067,7 +1150,7 @@ export function PosClient({
           }
           onClick={() => {
             if (paymentMethod === "qris") {
-              if (cart.length === 0 || discountBlocked) return;
+              if (cart.length === 0 || discountBlocked || blockedCartMessage) return;
               setError(null);
               setQrisDialog(true);
             } else {

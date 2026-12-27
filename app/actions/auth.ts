@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { createClient as createSupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
+import { clearTabletLock } from "@/lib/auth/lock";
 import { getSessionForPasswordChange } from "@/lib/auth/session";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
@@ -64,12 +65,14 @@ export async function login(
     .eq("id", data.user.id)
     .maybeSingle();
 
+  await clearTabletLock();
   redirect(profile?.must_change_password ? "/ganti-sandi" : "/dashboard");
 }
 
 export async function logout() {
   const supabase = await createClient();
   await supabase.auth.signOut();
+  await clearTabletLock();
   redirect("/login");
 }
 

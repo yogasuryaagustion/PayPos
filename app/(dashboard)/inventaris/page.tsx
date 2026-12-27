@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import Link from "next/link";
-import { ClipboardCheck, ShoppingBasket } from "lucide-react";
+import { ClipboardCheck, ShoppingBasket, Trash2 } from "lucide-react";
 import {
   deleteRecipeItem,
   updateInventoryItem,
@@ -10,6 +10,7 @@ import {
 import { AddRecipeItemForm } from "@/components/inventory/add-recipe-item-form";
 import { CreateInventoryItemForm } from "@/components/inventory/create-inventory-item-form";
 import { StockMovementForm } from "@/components/inventory/stock-movement-form";
+import { StockAlertBanner } from "@/components/menu/stock-alert-banner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardDescription, CardTitle } from "@/components/ui/card";
@@ -29,6 +30,7 @@ import {
   stockLevel,
   type MovementType,
 } from "@/lib/inventory/format";
+import { getMenuStockAlerts, stockIssueMap } from "@/lib/menu/stock-alerts";
 import { formatDateTime } from "@/lib/pos/order";
 import { createClient } from "@/lib/supabase/server";
 
@@ -100,6 +102,7 @@ async function InventoryContent({
     { data: recipeData },
     { data: movementData },
     { data: productData },
+    stockAlerts,
   ] = await Promise.all([
     supabase
       .from("inventory_items")
@@ -117,6 +120,7 @@ async function InventoryContent({
       .order("created_at", { ascending: false })
       .limit(60),
     supabase.from("products").select("id, name, is_active").order("name"),
+    getMenuStockAlerts(supabase),
   ]);
 
   const items: InventoryItem[] = (itemsData ?? []).map((row) => ({
@@ -168,6 +172,7 @@ async function InventoryContent({
     };
   });
 
+  const stockIssues = stockIssueMap(stockAlerts);
   const activeItems = items.filter((item) => item.isActive);
   const lowCount = activeItems.filter(
     (item) => stockLevel(item.stock, item.minStock) === "low",
@@ -211,10 +216,19 @@ async function InventoryContent({
             <ClipboardCheck className="h-4 w-4" />
             Stok opname
           </Link>
+          <Link
+            href="/inventaris/terbuang"
+            className="inline-flex h-11 items-center gap-2 rounded-full border border-white/85 bg-white/55 px-5 text-[14px] font-semibold text-ios-label shadow-[0_8px_18px_-12px_rgba(60,80,150,0.45)] transition hover:bg-white/80"
+          >
+            <Trash2 className="h-4 w-4" />
+            Bahan terbuang
+          </Link>
         </div>
       </header>
 
       <Flash ok={ok} error={error} />
+
+      <StockAlertBanner alerts={stockAlerts} />
 
       <section className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
         <StatTile
@@ -379,7 +393,9 @@ async function InventoryContent({
           </CardDescription>
         </div>
         <div className="grid gap-4 px-5 pb-5 sm:grid-cols-2">
-          {products.map((product) => (
+          {products.map((product) => {
+            const productStockIssue = stockIssues.get(product.id);
+            return (
             <div
               key={product.id}
               className="space-y-3 rounded-[20px] border border-white/65 bg-white/25 p-4"
@@ -387,10 +403,22 @@ async function InventoryContent({
               <div className="flex flex-wrap items-center gap-2">
                 <p className="text-[15px] font-semibold">{product.name}</p>
                 {!product.isActive ? <Badge>Nonaktif</Badge> : null}
+                {productStockIssue ? (
+                  <Badge className="bg-ios-red/10 text-ios-red">
+                    Bahan habis
+                  </Badge>
+                ) : null}
                 <span className="text-[12px] text-ios-secondary">
                   {product.recipe.length} bahan
                 </span>
               </div>
+
+              {productStockIssue ? (
+                <p className="text-[12px] leading-relaxed font-medium text-ios-red">
+                  Bahan habis: {productStockIssue}. Menu ini otomatis tidak
+                  tersedia di kasir sampai stok diisi.
+                </p>
+              ) : null}
 
               {product.recipe.length === 0 ? (
                 <p className="text-[13px] text-ios-secondary">
@@ -469,7 +497,8 @@ async function InventoryContent({
                 />
               ) : null}
             </div>
-          ))}
+            );
+          })}
           {products.length === 0 ? (
             <div className="py-8 text-center text-[14px] text-ios-secondary sm:col-span-2">
               Belum ada produk. Tambah produk di halaman Menu.

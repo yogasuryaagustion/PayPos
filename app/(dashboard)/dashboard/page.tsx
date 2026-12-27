@@ -11,6 +11,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { ShareSummary } from "@/components/dashboard/share-summary";
+import { StockAlertBanner } from "@/components/menu/stock-alert-banner";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardDescription, CardTitle } from "@/components/ui/card";
 import { PERMISSIONS, ROLE_BADGE, roleLabel } from "@/lib/auth/permissions";
@@ -22,6 +23,7 @@ import {
   stockLevel,
 } from "@/lib/inventory/format";
 import { formatRupiah } from "@/lib/menu/format";
+import { getMenuStockAlerts } from "@/lib/menu/stock-alerts";
 import { formatDateLabel, jakartaToday } from "@/lib/reports/date";
 import { getStoreSettings } from "@/lib/settings/store";
 import { createClient } from "@/lib/supabase/server";
@@ -93,6 +95,7 @@ async function DashboardContent({
     { data: permissionRows },
     { data: todayOrders },
     { data: lowStockData },
+    stockAlerts,
     storeSettings,
   ] = await Promise.all([
     supabase.from("profiles").select("id", { count: "exact", head: true }),
@@ -109,6 +112,7 @@ async function DashboardContent({
           .eq("is_active", true)
           .order("name")
       : Promise.resolve({ data: [] }),
+    getMenuStockAlerts(supabase),
     getStoreSettings(supabase),
   ]);
 
@@ -246,6 +250,8 @@ async function DashboardContent({
           </Link>
         ) : null}
       </header>
+
+      <StockAlertBanner alerts={stockAlerts} showAction={canViewInventory} />
 
       <section className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
         <StatCard
