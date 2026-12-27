@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useTransition } from "react";
+import { unstable_rethrow } from "next/navigation";
 import {
   ArrowLeft,
   CircleAlert,
@@ -15,6 +16,7 @@ import {
 } from "@/app/actions/cashier-lock";
 import { logout } from "@/app/actions/auth";
 import { Button } from "@/components/ui/button";
+import { reloadForStaleServerAction } from "@/lib/client/stale-server-action";
 import { cn } from "@/lib/cn";
 
 export type LockSwitchTarget = { id: string; name: string };
@@ -80,12 +82,20 @@ export function LockScreen({
   function submit() {
     if (pending || pin.length < 4) return;
     startTransition(async () => {
-      const result =
-        activeTarget !== null
-          ? await switchCashierWithPin({ userId: activeTarget.id, pin })
-          : await unlockCashierScreen({ pin });
-      if (result?.error) {
-        setError(result.error);
+      try {
+        const result =
+          activeTarget !== null
+            ? await switchCashierWithPin({ userId: activeTarget.id, pin })
+            : await unlockCashierScreen({ pin });
+        if (result?.error) {
+          setError(result.error);
+          setPin("");
+        }
+      } catch (caught) {
+        if (reloadForStaleServerAction(caught)) return;
+        unstable_rethrow(caught);
+        console.error(caught);
+        setError("Terjadi kesalahan saat memproses. Coba lagi.");
         setPin("");
       }
     });

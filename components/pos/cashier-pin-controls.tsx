@@ -4,6 +4,7 @@ import { useEffect } from "react";
 import Link from "next/link";
 import { KeyRound, Lock, Users } from "lucide-react";
 import { lockCashierScreen } from "@/app/actions/cashier-lock";
+import { reloadForStaleServerAction } from "@/lib/client/stale-server-action";
 
 const AUTO_LOCK_MS = 5 * 60 * 1000;
 
@@ -22,8 +23,9 @@ export function CashierPinControls({ hasPin }: { hasPin: boolean }) {
       timer = setTimeout(() => {
         if (locking) return;
         locking = true;
-        void lockCashierScreen().catch(() => {
+        void lockCashierScreen().catch((caught) => {
           locking = false;
+          reloadForStaleServerAction(caught);
         });
       }, AUTO_LOCK_MS);
     };

@@ -2,8 +2,12 @@
 
 import { useEffect } from "react";
 import Link from "next/link";
-import { CircleAlert } from "lucide-react";
+import { CircleAlert, LoaderCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import {
+  isStaleServerActionError,
+  reloadForStaleServerAction,
+} from "@/lib/client/stale-server-action";
 
 export default function ErrorPage({
   error,
@@ -12,9 +16,36 @@ export default function ErrorPage({
   error: Error & { digest?: string };
   reset: () => void;
 }) {
+  const staleAction = isStaleServerActionError(error);
+
   useEffect(() => {
     console.error(error);
-  }, [error]);
+    if (staleAction) {
+      reloadForStaleServerAction(error);
+    }
+  }, [error, staleAction]);
+
+  if (staleAction) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-ios-fill px-4">
+        <div className="ios-card w-full max-w-md p-6 text-center">
+          <LoaderCircle className="mx-auto h-8 w-8 animate-spin text-ios-blue" />
+          <h1 className="mt-4 text-[22px] leading-tight font-semibold tracking-[-0.02em]">
+            Memuat ulang halaman
+          </h1>
+          <p className="mt-2 text-[14px] leading-relaxed text-ios-secondary">
+            Versi aplikasi sudah berubah. Halaman dimuat ulang otomatis agar
+            memakai versi terbaru.
+          </p>
+          <div className="mt-5 flex justify-center">
+            <Button type="button" onClick={() => window.location.reload()}>
+              Muat ulang halaman
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-ios-fill px-4">
