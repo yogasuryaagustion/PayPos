@@ -94,9 +94,7 @@ export function LockScreen({
       } catch (caught) {
         if (reloadForStaleServerAction(caught)) return;
         unstable_rethrow(caught);
-        console.error(caught);
-        setError("Terjadi kesalahan saat memproses. Coba lagi.");
-        setPin("");
+        throw caught;
       }
     });
   }

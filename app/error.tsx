@@ -19,10 +19,11 @@ export default function ErrorPage({
   const staleAction = isStaleServerActionError(error);
 
   useEffect(() => {
-    console.error(error);
     if (staleAction) {
       reloadForStaleServerAction(error);
+      return;
     }
+    console.error(error);
   }, [error, staleAction]);
 
   if (staleAction) {
@@ -35,7 +36,7 @@ export default function ErrorPage({
           </h1>
           <p className="mt-2 text-[14px] leading-relaxed text-ios-secondary">
             Versi aplikasi sudah berubah. Halaman dimuat ulang otomatis agar
-            memakai versi terbaru.
+            memakai versi terbaru. Bila tidak, tekan tombol di bawah.
           </p>
           <div className="mt-5 flex justify-center">
             <Button type="button" onClick={() => window.location.reload()}>
