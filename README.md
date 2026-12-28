@@ -26,6 +26,7 @@ Dibangun dengan Next.js 16 (App Router), Supabase (Postgres + Auth + Realtime), 
 19. **Layar kunci PIN & ganti kasir cepat** — kasir dapat membuat PIN 4–6 digit setelah memverifikasi kata sandi akun. Layar kasir terkunci otomatis setelah 5 menit tanpa aktivitas atau lewat tombol **Kunci layar**. Di layar terkunci, kasir membuka layar dengan PIN sendiri atau memilih kasir lain dan memasukkan PIN kasir tujuan untuk memindahkan sesi tablet. PIN salah 5 kali mengunci layar selama 5 menit; PIN disimpan sebagai hash scrypt dan perubahan kasir tercatat di jejak audit.
 20. **Biaya operasional & laba bersih sederhana** — catat sewa tempat, gaji, listrik & air, gas, kemasan, perlengkapan, perawatan, promosi, dan biaya lain lewat halaman **Biaya operasional**, lengkap dengan jejak audit dan ekspor CSV. Laporan menambahkan kartu **Laba bersih sederhana** = penjualan bersih − food cost aktual − biaya operasional, beserta rincian per kategori dan ekspor CSV laba bersih.
 21. **Peringatan otomatis bahan resep habis** — saat stok bahan aktif yang dipakai resep mencapai nol, sistem otomatis mendeteksi menu aktif yang terdampak. Dasbor, kasir, dapur, dan inventaris menampilkan peringatan bahan habis beserta menu terdampaknya. Di kasir, menu terdampak ditandai **Bahan habis** dan tidak bisa dipesan sampai stok bahan diisi; menu tersedia lagi otomatis setelah stok bertambah.
+22. **Peringatan pemilik via Telegram bot** — pemilik menerima ringkasan tutup kasir, peringatan selisih kas di atas batas, refund atau diskon tidak biasa, ringkasan stok menipis harian, dan alarm backup gagal di satu chat Telegram. Ambang batas diatur lewat environment; pesan ganda dicegah dengan tabel `owner_alert_log`. Panduan pemasangan ada di `deploy/alerts/README.md`.
 
 ## Persyaratan
 
@@ -42,7 +43,7 @@ Dibangun dengan Next.js 16 (App Router), Supabase (Postgres + Auth + Realtime), 
 
 2. Salin `.env.example` menjadi `.env.local`, lalu isi nilai Supabase dan akun admin awal.
 
-3. Terapkan semua migrasi di `supabase/migrations/` secara berurutan (`0001` sampai `0019`) ke database Supabase.
+3. Terapkan semua migrasi di `supabase/migrations/` secara berurutan (`0001` sampai `0020`) ke database Supabase.
 
 4. Buat akun administrator pertama:
 
@@ -71,7 +72,10 @@ Dibangun dengan Next.js 16 (App Router), Supabase (Postgres + Auth + Realtime), 
 | `npm run typecheck` | Pemeriksaan TypeScript |
 | `npm run check:prod` | Memeriksa environment produksi dari `.env.production` |
 | `npm run backup:db` | Membuat backup logis Supabase ke folder `backups/` (butuh `pg_dump`/`psql`) |
+| `npm run backup:job` | Menjalankan backup, salinan luar opsional, dan alarm kegagalan (lihat `deploy/backup/`) |
+| `npm run alerts:owner` | Mengirim peringatan pemilik ke Telegram; tambahkan `-- --test` untuk pesan uji (lihat `deploy/alerts/`) |
 | `npm run restore:drill` | Menguji restore backup ke PostgreSQL lokal sementara (butuh root + PostgreSQL lokal) |
+| `npm run restore:drill:job` | Menguji backup terbaru, menolak backup kedaluwarsa, dan mengirim alarm bila gagal |
 
 ## Peran dan akses
 
@@ -82,6 +86,7 @@ Dibangun dengan Next.js 16 (App Router), Supabase (Postgres + Auth + Realtime), 
 - Tombol cepat **Menu habis** di layar kasir dan dapur memakai izin `products.availability` (admin, manajer, kasir, dapur). Menu yang ditandai habis tidak tampil di kasir dan tercatat di jejak audit.
 - Refund pesanan selesai hanya untuk peran dengan izin `orders.refund` (admin dan manajer).
 - Riwayat audit hanya untuk peran dengan izin `audit.view` (admin dan manajer).
+- Peringatan pemilik dikirim oleh skrip server dengan service role ke Telegram bot. Tabel `owner_alert_log` tidak bisa dibaca atau ditulis klien aplikasi.
 - Kelola voucher memakai izin `discounts.manage` dan persetujuan diskon manual memakai izin `discounts.approve` (admin dan manajer). Kasir tetap dapat memakai voucher aktif.
 - Ekspor CSV laporan mengikuti izin `reports.view` (admin dan manajer).
 - Pencatatan bahan terbuang memakai izin `inventory.manage` (admin dan manajer). Rekap food cost aktual mengikuti izin `reports.view`.
@@ -144,12 +149,25 @@ Skrip menolak URL non-HTTPS, localhost, placeholder, service-role key yang sama 
 5. Jalankan reverse proxy HTTPS dengan konfigurasi contoh `deploy/Caddyfile`: `PAYPOS_DOMAIN=pos.toko.id caddy run --config deploy/Caddyfile`. Caddy mengambil dan memperpanjang sertifikat HTTPS otomatis serta meneruskan streaming tanpa buffer.
 6. Untuk lebih dari satu instance, setel `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` yang sama di semua instance dan siapkan cache bersama.
 
+## Peringatan pemilik (Telegram)
+
+Kanal peringatan yang dipakai adalah Telegram bot karena gratis, sederhana, dan andal untuk toko. Job `scripts/owner-alerts.mjs` berjalan tiap 5 menit lewat timer systemd di server aplikasi dan mengirim pesan ke chat pemilik untuk:
+
+- ringkasan setiap sesi kas yang ditutup,
+- selisih kas di atas `OWNER_ALERT_CASH_VARIANCE_RP` (default Rp10.000),
+- refund besar atau jumlah refund harian di atas batas,
+- diskon manual/voucher di atas batas nominal atau persentase,
+- ringkasan stok menipis harian pada `OWNER_ALERT_LOW_STOCK_TIME` WIB,
+- alarm backup dan uji restore yang gagal dari host backup dengan bot yang sama.
+
+Pesan ganda dicegah lewat tabel `owner_alert_log` (migrasi `0020`), yang hanya bisa diakses service role. Langkah membuat bot, mengisi ambang batas, memasang timer, dan menghubungkan alarm backup ada di [deploy/alerts/README.md](deploy/alerts/README.md).
+
 ## Backup dan pemulihan Supabase
 
 Proyek Supabase saat ini tidak memiliki backup otomatis maupun PITR (daftar backup kosong, PITR nonaktif, dan jadwal backup memerlukan paket berbayar). Pilih salah satu:
 
 - Upgrade paket Supabase ke paket yang menyediakan backup harian/PITR, atau
-- Jalankan backup logis mandiri dengan skrip di repo ini dan simpan salinannya di luar server aplikasi.
+- Jalankan backup logis mandiri dengan skrip di repo ini dan simpan salinannya di luar server aplikasi. Untuk jadwal otomatis di host terpisah, alarm Telegram/webhook, salinan luar, dan uji restore berkala, ikuti [panduan backup otomatis](deploy/backup/README.md).
 
 ### Membuat backup logis
 
@@ -168,14 +186,11 @@ Hasil di `backups/paypos-YYYYMMDD-HHMMSS/`:
 - `auth-schema.dump` dan `auth-data.dump` — tabel dan data akun `auth.users` serta `auth.identities`.
 - `counts.tsv` — jumlah baris tiap tabel untuk verifikasi restore.
 - `manifest.json` — waktu, host sumber, versi `pg_dump`, dan checksum SHA-256.
+- `checksums.sha256` — checksum file backup untuk verifikasi sebelum restore.
 
 Folder `backups/` ada di `.gitignore` karena berisi data pelanggan dan hash sandi. Jangan commit, jangan bagikan, dan simpan salinan terenkripsi di lokasi lain (disk terpisah atau object storage). Backup lebih tua dari `BACKUP_RETENTION_DAYS` (default 14 hari) dihapus otomatis.
 
-Contoh jadwal harian di server (cron, pukul 02.15):
-
-```cron
-15 2 * * * cd /srv/paypos && ENV_FILE=.env.production /usr/bin/bash scripts/backup-supabase.sh >> /var/log/paypos-backup.log 2>&1
-```
+Untuk jadwal harian otomatis di host backup terpisah, gunakan timer systemd di `deploy/backup/`. Job tersebut menjalankan backup pukul 02.15 WIB, menyalin ke remote `rclone` bila dikonfigurasi, dan mengirim alarm ke Telegram atau webhook bila gagal. Langkah pemasangannya ada di [deploy/backup/README.md](deploy/backup/README.md).
 
 ### Uji pemulihan data
 
@@ -192,9 +207,11 @@ wsl.exe -d Ubuntu -u root -- bash -lc "cd /mnt/c/path/ke/paypos && bash scripts/
 bash scripts/restore-backup-drill.sh backups/paypos-20261225-143801
 ```
 
-Skrip membuat database sementara `paypos_restore_drill`, memulihkan skema dan data, membandingkan jumlah baris setiap tabel dengan `counts.tsv`, lalu menghapus database sementara. Jika ada selisih, skrip gagal dengan kode keluar bukan nol.
+Skrip memeriksa checksum backup, membuat database sementara `paypos_restore_drill`, memulihkan skema dan data, membandingkan jumlah baris setiap tabel dengan `counts.tsv`, lalu menghapus database sementara. Jika checksum tidak cocok atau ada selisih, skrip gagal dengan kode keluar bukan nol.
 
-Untuk pemulihan bencana ke proyek Supabase baru: terapkan migrasi `0001`–`0019`, siapkan akun admin, pulihkan `public.dump` dan akun auth dengan bantuan administrator database, lalu jalankan uji restore dan cek aplikasi per peran. Jangan menjalankan restore ke database produksi tanpa persetujuan dan backup terbaru.
+Uji restore juga dijadwalkan otomatis setiap Minggu pukul 03.30 WIB lewat `paypos-restore-drill.timer` di `deploy/backup/`. Job menolak backup yang lebih tua dari `RESTORE_MAX_BACKUP_AGE_HOURS` (default 36 jam) dan mengirim alarm ke Telegram atau webhook bila restore gagal.
+
+Untuk pemulihan bencana ke proyek Supabase baru: terapkan migrasi `0001`–`0020`, siapkan akun admin, pulihkan `public.dump` dan akun auth dengan bantuan administrator database, lalu jalankan uji restore dan cek aplikasi per peran. Jangan menjalankan restore ke database produksi tanpa persetujuan dan backup terbaru.
 
 ### Daftar periksa sebelum produksi
 
@@ -207,5 +224,7 @@ Untuk pemulihan bencana ke proyek Supabase baru: terapkan migrasi `0001`–`0019
 - [ ] `npm run lint`, `npm run typecheck`, dan `npm run build` lulus.
 - [ ] Halaman `/laporan` dapat dibuka admin/manajer dan ditolak untuk kasir/dapur.
 - [ ] Backup logis berhasil dibuat dan `restore:drill` lulus.
-- [ ] Backup dijadwalkan dan salinannya disimpan di luar server aplikasi.
+- [ ] Backup dijadwalkan di host terpisah dan salinannya disimpan di luar server aplikasi.
+- [ ] Alarm backup gagal sudah diuji dan diterima di Telegram atau kanal lain.
+- [ ] Migrasi `0020` diterapkan, timer peringatan pemilik berjalan, dan pesan uji Telegram diterima.
 - [ ] Aplikasi diakses lewat HTTPS sehingga header HSTS aktif.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Restores a PayPos logical backup into a temporary local PostgreSQL database,
-# compares every table row count with the backup manifest, then drops the
-# temporary database. It never connects to the production database.
+# verifies the backup checksums, compares every table row count with the backup
+# manifest, then drops the temporary database. It never connects to production.
 #
 # Usage (WSL Ubuntu or Linux as root):
 #   bash scripts/restore-backup-drill.sh [backups/paypos-YYYYMMDD-HHMMSS]
@@ -32,14 +32,14 @@ if [[ "$BACKUP_PATH" != /* ]]; then
   BACKUP_PATH="$(pwd)/$BACKUP_PATH"
 fi
 
-for file in public.dump auth-schema.dump auth-data.dump counts.tsv; do
+for file in public.dump auth-schema.dump auth-data.dump counts.tsv manifest.json; do
   if [[ ! -f "$BACKUP_PATH/$file" ]]; then
     echo "File backup tidak lengkap: $file" >&2
     exit 1
   fi
 done
 
-for bin in psql pg_restore runuser; do
+for bin in psql pg_restore runuser sha256sum; do
   if ! command -v "$bin" >/dev/null 2>&1; then
     echo "Perintah tidak ditemukan: $bin" >&2
     exit 1
@@ -51,11 +51,44 @@ if [[ "$(id -u)" -ne 0 ]]; then
   exit 1
 fi
 
+verify_checksum() {
+  local file="$1"
+  local expected="$2"
+  local actual
+  actual="$(sha256sum "$BACKUP_PATH/$file" | awk '{ print $1 }')"
+  if [[ -z "$expected" || "$actual" != "$expected" ]]; then
+    echo "Checksum tidak cocok untuk $file. Backup rusak atau berubah." >&2
+    exit 1
+  fi
+}
+
+echo "Memeriksa checksum backup..."
+if [[ -f "$BACKUP_PATH/checksums.sha256" ]]; then
+  if ! ( cd "$BACKUP_PATH" && sha256sum -c --status checksums.sha256 ); then
+    echo "Checksum backup tidak cocok dengan checksums.sha256. Backup rusak atau berubah." >&2
+    exit 1
+  fi
+else
+  for file in public.dump auth-schema.dump auth-data.dump; do
+    expected="$(tr -d '\n' < "$BACKUP_PATH/manifest.json" | sed -n "s/.*\"$file\"[[:space:]]*:[[:space:]]*{[[:space:]]*\"sha256\"[[:space:]]*:[[:space:]]*\"\([0-9a-fA-F]\{64\}\)\".*/\1/p")"
+    if [[ -z "$expected" ]]; then
+      echo "Checksum $file tidak ditemukan di manifest.json." >&2
+      exit 1
+    fi
+    verify_checksum "$file" "$expected"
+  done
+fi
+echo "Checksum backup cocok."
+
 psql_run() {
   runuser -u postgres -- psql -X -q -v ON_ERROR_STOP=1 "$@"
 }
 restore_run() {
-  runuser -u postgres -- pg_restore --no-owner --no-privileges --exit-on-error "$@"
+  # Root opens the backup file and streams it, because pg_restore runs as
+  # postgres and backup files are readable only by the backup user/root.
+  local file="$1"
+  shift
+  runuser -u postgres -- pg_restore --no-owner --no-privileges --exit-on-error "$@" < "$BACKUP_PATH/$file"
 }
 
 DB_NAME="paypos_restore_drill"
@@ -89,12 +122,12 @@ SQL
 psql_run -d "$DB_NAME" -c "drop schema if exists public cascade;"
 
 echo "Memulihkan backup ke database lokal sementara: $DB_NAME"
-restore_run --section=pre-data --dbname="$DB_NAME" "$BACKUP_PATH/auth-schema.dump"
-restore_run --section=pre-data --dbname="$DB_NAME" "$BACKUP_PATH/public.dump"
-restore_run --section=data --dbname="$DB_NAME" "$BACKUP_PATH/auth-data.dump"
-restore_run --section=data --dbname="$DB_NAME" "$BACKUP_PATH/public.dump"
-restore_run --section=post-data --dbname="$DB_NAME" "$BACKUP_PATH/auth-schema.dump"
-restore_run --section=post-data --dbname="$DB_NAME" "$BACKUP_PATH/public.dump"
+restore_run auth-schema.dump --section=pre-data --dbname="$DB_NAME"
+restore_run public.dump --section=pre-data --dbname="$DB_NAME"
+restore_run auth-data.dump --section=data --dbname="$DB_NAME"
+restore_run public.dump --section=data --dbname="$DB_NAME"
+restore_run auth-schema.dump --section=post-data --dbname="$DB_NAME"
+restore_run public.dump --section=post-data --dbname="$DB_NAME"
 
 checked=0
 failed=0

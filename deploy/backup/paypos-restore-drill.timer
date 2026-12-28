@@ -1,0 +1,12 @@
+[Unit]
+Description=Weekly PayPos restore drill
+
+[Timer]
+OnCalendar=Sun *-*-* 03:30:00 Asia/Jakarta
+Persistent=true
+RandomizedDelaySec=5m
+AccuracySec=1m
+Unit=paypos-restore-drill.service
+
+[Install]
+WantedBy=timers.target

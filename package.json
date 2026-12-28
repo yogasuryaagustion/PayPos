@@ -10,7 +10,10 @@
     "typecheck": "tsc --noEmit",
     "check:prod": "node scripts/check-production-env.mjs",
     "backup:db": "bash scripts/backup-supabase.sh",
-    "restore:drill": "bash scripts/restore-backup-drill.sh"
+    "backup:job": "bash scripts/backup-job.sh",
+    "alerts:owner": "node scripts/owner-alerts.mjs",
+    "restore:drill": "bash scripts/restore-backup-drill.sh",
+    "restore:drill:job": "bash scripts/restore-drill-job.sh"
   },
   "dependencies": {
     "@hookform/resolvers": "^7.0.26",

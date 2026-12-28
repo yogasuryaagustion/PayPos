@@ -1,0 +1,18 @@
+[Unit]
+Description=PayPos owner alerts via Telegram
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=paypos-alert
+Group=paypos-alert
+WorkingDirectory=/opt/paypos
+Environment=ENV_FILE=/etc/paypos/owner-alerts.env
+ExecStart=/usr/bin/env node /opt/paypos/scripts/owner-alerts.mjs
+UMask=0077
+TimeoutStartSec=2min
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true

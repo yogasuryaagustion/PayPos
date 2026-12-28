@@ -1,0 +1,14 @@
+[Unit]
+Description=PayPos weekly restore drill against the latest backup
+Wants=postgresql.service
+After=postgresql.service
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/paypos
+Environment=ENV_FILE=/etc/paypos/backup.env
+ExecStart=/usr/bin/bash /opt/paypos/scripts/restore-drill-job.sh
+UMask=0077
+TimeoutStartSec=2h
+PrivateTmp=true

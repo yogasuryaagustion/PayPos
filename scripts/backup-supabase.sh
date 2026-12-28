@@ -12,6 +12,7 @@
 # Optional:
 #   BACKUP_DIR             Backup folder (default: ./backups)
 #   BACKUP_RETENTION_DAYS  Delete backups older than N days (default: 14, 0 = keep all)
+#   BACKUP_RESULT_FILE     Write the finished backup folder path to this file
 set -euo pipefail
 umask 077
 
@@ -73,7 +74,8 @@ for bin in pg_dump pg_restore psql sha256sum; do
   fi
 done
 
-BACKUP_ROOT="${BACKUP_DIR:-$ROOT_DIR/backups}"
+BACKUP_ROOT="${BACKUP_DIR:-$(env_value BACKUP_DIR)}"
+BACKUP_ROOT="${BACKUP_ROOT:-$ROOT_DIR/backups}"
 case "$BACKUP_ROOT" in
   /*) ;;
   *) BACKUP_ROOT="$ROOT_DIR/$BACKUP_ROOT" ;;
@@ -83,7 +85,11 @@ STAMP="$(date -u +%Y%m%d-%H%M%S)"
 DEST="$BACKUP_ROOT/paypos-$STAMP"
 mkdir -p "$BACKUP_ROOT"
 chmod 700 "$BACKUP_ROOT"
-mkdir -p "$DEST"
+if [[ -e "$DEST" ]]; then
+  echo "Folder backup sudah ada: $DEST. Jalankan ulang setelah satu detik." >&2
+  exit 1
+fi
+mkdir "$DEST"
 chmod 700 "$DEST"
 
 cleanup_on_error() {
@@ -161,10 +167,17 @@ cat > "$DEST/manifest.json" <<EOF
 }
 EOF
 
-RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-14}"
+( cd "$DEST" && sha256sum public.dump auth-schema.dump auth-data.dump manifest.json > checksums.sha256 )
+
+RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-$(env_value BACKUP_RETENTION_DAYS)}"
+RETENTION_DAYS="${RETENTION_DAYS:-14}"
 if [[ "$RETENTION_DAYS" =~ ^[0-9]+$ ]] && (( RETENTION_DAYS > 0 )); then
   find "$BACKUP_ROOT" -mindepth 1 -maxdepth 1 -type d -name 'paypos-*' \
     -mtime +"$((RETENTION_DAYS - 1))" ! -path "$DEST" -exec rm -rf {} + 2>/dev/null || true
+fi
+
+if [[ -n "${BACKUP_RESULT_FILE:-}" ]]; then
+  printf '%s\n' "$DEST" > "$BACKUP_RESULT_FILE"
 fi
 
 trap - EXIT
