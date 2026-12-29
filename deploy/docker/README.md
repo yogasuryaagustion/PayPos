@@ -10,6 +10,7 @@ Database tetap memakai proyek Supabase (cloud). Tidak ada database di dalam Comp
 ## 1. Prasyarat
 
 - Server Linux dengan Docker Engine dan plugin Docker Compose v2 (`docker compose version`).
+- Node.js 20 atau lebih baru di host untuk menjalankan `npm run check:prod` (tidak dipakai container).
 - Domain yang record A/AAAA-nya sudah mengarah ke IP server.
 - Port 80 dan 443 terbuka di firewall server.
 - Repositori PayPos sudah ada di server, misalnya di `/opt/paypos`.
@@ -30,12 +31,7 @@ Wajib diisi:
 - `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SERVICE_ROLE_KEY`.
 - `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` — base64 32 byte yang stabil (`openssl rand -base64 32`).
 - `SUPABASE_DB_URL`, `SUPABASE_DB_PASSWORD` — untuk skrip backup di host, tidak dipakai container aplikasi.
-
-Tambahkan juga nama domain tanpa `https://` untuk Caddy:
-
-```env
-PAYPOS_DOMAIN=pos.toko.id
-```
+- `PAYPOS_DOMAIN` — nama domain tanpa `https://` untuk Caddy, contoh `pos.toko.id`. Baris ini sudah ada sebagai komentar di `.env.production.example`; hapus tanda `#` lalu isi nilainya.
 
 Validasi sebelum build:
 

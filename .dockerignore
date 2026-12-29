@@ -1,7 +1,5 @@
 # Jangan kirim rahasia atau file lokal ke build context Docker.
 .env*
-!.env.example
-!.env.production.example
 
 node_modules
 .next
