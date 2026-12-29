@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import Link from "next/link";
-import { Pencil, Search, SlidersHorizontal } from "lucide-react";
+import { Pencil, SlidersHorizontal } from "lucide-react";
 import {
   deleteCategory,
   deleteProduct,
@@ -11,12 +11,14 @@ import {
 } from "@/app/actions/menu";
 import { CreateCategoryForm } from "@/components/menu/create-category-form";
 import { CreateProductForm } from "@/components/menu/create-product-form";
+import { MenuRealtimeStatus } from "@/components/menu/menu-realtime-status";
+import { ProductFilters } from "@/components/menu/product-filters";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardDescription, CardTitle } from "@/components/ui/card";
 import { ConfirmButton } from "@/components/ui/confirm-button";
 import { Flash } from "@/components/ui/flash";
-import { Input, Select } from "@/components/ui/input";
+import { Input } from "@/components/ui/input";
 import { PERMISSIONS } from "@/lib/auth/permissions";
 import { requirePermission } from "@/lib/auth/session";
 import { formatRupiah, UUID_RE } from "@/lib/menu/format";
@@ -164,45 +166,24 @@ async function MenuContent({
 
       <Card className="p-0">
         <div className="space-y-4 px-5 pt-5 pb-4">
-          <div>
-            <CardTitle>Daftar produk</CardTitle>
-            <CardDescription>
-              {products.length} produk
-              {isFiltered ? " sesuai pencarian" : " terdaftar"}.
-            </CardDescription>
-          </div>
-          <form
-            method="get"
-            action="/menu"
-            className="flex flex-col gap-2 sm:flex-row"
-          >
-            <div className="relative flex-1">
-              <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-ios-gray" />
-              <Input
-                name="q"
-                defaultValue={q}
-                placeholder="Cari nama produk…"
-                aria-label="Cari produk"
-                className="pl-10"
-              />
+          <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1.5">
+            <div>
+              <CardTitle>Daftar produk</CardTitle>
+              <CardDescription>
+                {products.length} produk
+                {isFiltered ? " sesuai pencarian" : " terdaftar"}.
+              </CardDescription>
             </div>
-            <Select
-              name="kategori"
-              defaultValue={kategori}
-              aria-label="Filter kategori"
-              className="sm:w-[180px]"
-            >
-              <option value="">Semua kategori</option>
-              {categories.map((category) => (
-                <option key={category.id} value={category.id}>
-                  {category.name}
-                </option>
-              ))}
-            </Select>
-            <Button type="submit" variant="secondary">
-              Cari
-            </Button>
-          </form>
+            <MenuRealtimeStatus className="pt-1" />
+          </div>
+          <ProductFilters
+            categories={categories.map((category) => ({
+              id: category.id,
+              name: category.name,
+            }))}
+            initialQuery={q}
+            initialCategory={kategori}
+          />
         </div>
 
         <ul className="divide-y divide-ios-separator/70 border-t border-ios-separator/70">

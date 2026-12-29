@@ -3,6 +3,8 @@
 Sistem kasir (POS) dan manajemen penjualan untuk restoran dan kafe.
 Dibangun dengan Next.js 16 (App Router), Supabase (Postgres + Auth + Realtime), Tailwind CSS, dan desain Cupertino.
 
+Penjelasan alur kerja sistem dalam bahasa sederhana ada di [docs/ALUR-KERJA.md](docs/ALUR-KERJA.md).
+
 ## Fitur
 
 1. **Fondasi** — autentikasi Supabase, peran (admin, manajer, kasir, dapur), izin granular, RLS.
@@ -43,7 +45,7 @@ Dibangun dengan Next.js 16 (App Router), Supabase (Postgres + Auth + Realtime), 
 
 2. Salin `.env.example` menjadi `.env.local`, lalu isi nilai Supabase dan akun admin awal.
 
-3. Terapkan semua migrasi di `supabase/migrations/` secara berurutan (`0001` sampai `0020`) ke database Supabase.
+3. Terapkan semua migrasi di `supabase/migrations/` secara berurutan (`0001` sampai `0021`) ke database Supabase.
 
 4. Buat akun administrator pertama:
 
@@ -222,7 +224,7 @@ Skrip memeriksa checksum backup, membuat database sementara `paypos_restore_dril
 
 Uji restore juga dijadwalkan otomatis setiap Minggu pukul 03.30 WIB lewat `paypos-restore-drill.timer` di `deploy/backup/`. Job menolak backup yang lebih tua dari `RESTORE_MAX_BACKUP_AGE_HOURS` (default 36 jam) dan mengirim alarm ke Telegram atau webhook bila restore gagal.
 
-Untuk pemulihan bencana ke proyek Supabase baru: terapkan migrasi `0001`–`0020`, siapkan akun admin, pulihkan `public.dump` dan akun auth dengan bantuan administrator database, lalu jalankan uji restore dan cek aplikasi per peran. Jangan menjalankan restore ke database produksi tanpa persetujuan dan backup terbaru.
+Untuk pemulihan bencana ke proyek Supabase baru: terapkan migrasi `0001`–`0021`, siapkan akun admin, pulihkan `public.dump` dan akun auth dengan bantuan administrator database, lalu jalankan uji restore dan cek aplikasi per peran. Jangan menjalankan restore ke database produksi tanpa persetujuan dan backup terbaru.
 
 ### Daftar periksa sebelum produksi
 
