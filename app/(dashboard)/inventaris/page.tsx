@@ -433,16 +433,16 @@ async function InventoryContent({
                     return (
                       <li
                         key={row.id}
-                        className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center"
+                        className="flex min-w-0 flex-col gap-2 md:flex-row md:items-center"
                       >
                         {canManage ? (
                           <>
                             <form
                               action={updateRecipeItem}
-                              className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 sm:flex-nowrap"
+                              className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 md:flex-nowrap"
                             >
                               <input type="hidden" name="id" value={row.id} />
-                              <span className="flex h-9 w-full min-w-0 items-center truncate rounded-xl border border-white/80 bg-white/55 px-2.5 text-[13px] font-medium sm:w-auto sm:flex-1">
+                              <span className="flex h-9 w-full min-w-0 items-center truncate rounded-xl border border-white/80 bg-white/55 px-2.5 text-[13px] font-medium md:w-auto md:flex-1">
                                 {itemName}
                               </span>
                               <Input
@@ -467,7 +467,7 @@ async function InventoryContent({
                             </form>
                             <form
                               action={deleteRecipeItem}
-                              className="shrink-0 self-end sm:self-auto"
+                              className="shrink-0 self-end md:self-auto"
                             >
                               <input type="hidden" name="id" value={row.id} />
                               <ConfirmButton
