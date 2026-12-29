@@ -55,6 +55,14 @@ Penjelasan alur kerja sistem dalam bahasa sederhana ada di [docs/ALUR-KERJA.md](
 
    Skrip membaca `SEED_ADMIN_EMAIL` dan `SEED_ADMIN_PASSWORD` dari `.env.local`.
 
+   Jika kata sandi admin lupa, atur ulang dari folder proyek. Skrip ini perlu `SUPABASE_SERVICE_ROLE_KEY` di `.env.local`:
+
+   ```bash
+   node scripts/reset-admin-password.mjs
+   ```
+
+   Skrip meminta kata sandi baru dua kali tanpa menampilkannya, lalu menandai akun wajib ganti sandi saat masuk berikutnya. Opsi email: `--email=alamat@contoh.id`.
+
 5. Jalankan server pengembangan:
 
    ```bash
