@@ -149,6 +149,17 @@ Skrip menolak URL non-HTTPS, localhost, placeholder, service-role key yang sama 
 5. Jalankan reverse proxy HTTPS dengan konfigurasi contoh `deploy/Caddyfile`: `PAYPOS_DOMAIN=pos.toko.id caddy run --config deploy/Caddyfile`. Caddy mengambil dan memperpanjang sertifikat HTTPS otomatis serta meneruskan streaming tanpa buffer.
 6. Untuk lebih dari satu instance, setel `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` yang sama di semua instance dan siapkan cache bersama.
 
+### Opsi C: Docker Compose (Next.js + Caddy)
+
+Repo menyediakan `Dockerfile`, `.dockerignore`, dan `docker-compose.yml`. Compose menjalankan container aplikasi (Next.js standalone) dan Caddy untuk HTTPS otomatis. Database tetap memakai Supabase.
+
+1. Siapkan `.env.production` seperti di atas, tambahkan `PAYPOS_DOMAIN=pos.toko.id`, lalu jalankan `npm run check:prod`.
+2. Arahkan DNS domain ke server dan buka port 80 serta 443.
+3. Jalankan `docker compose --env-file .env.production up -d --build`.
+4. Cek `docker compose --env-file .env.production ps` dan buka `https://<domain>/login`.
+
+Langkah lengkap, pembaruan, dan pemecahan masalah ada di [deploy/docker/README.md](deploy/docker/README.md).
+
 ## Peringatan pemilik (Telegram)
 
 Kanal peringatan yang dipakai adalah Telegram bot karena gratis, sederhana, dan andal untuk toko. Job `scripts/owner-alerts.mjs` berjalan tiap 5 menit lewat timer systemd di server aplikasi dan mengirim pesan ke chat pemilik untuk:

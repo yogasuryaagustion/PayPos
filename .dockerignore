@@ -1,0 +1,25 @@
+# Jangan kirim rahasia atau file lokal ke build context Docker.
+.env*
+!.env.example
+!.env.production.example
+
+node_modules
+.next
+out
+coverage
+build
+
+.git
+.gitignore
+.vercel
+.freebuff
+.cloud-attachments
+
+backups
+supabase/.temp
+
+*.log
+*.tsbuildinfo
+next-env.d.ts
+README.md
+AGENTS.md

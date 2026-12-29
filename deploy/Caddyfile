@@ -7,11 +7,14 @@
 #
 # Aplikasi Next.js dijalankan di loopback, misalnya:
 #   npm run start -- -H 127.0.0.1 -p 3000
+#
+# Untuk Docker Compose, arahkan PAYPOS_UPSTREAM ke layanan aplikasi:
+#   PAYPOS_UPSTREAM=app:3000
 
 {$PAYPOS_DOMAIN} {
 	encode zstd gzip
 
-	reverse_proxy 127.0.0.1:3000 {
+	reverse_proxy {$PAYPOS_UPSTREAM:127.0.0.1:3000} {
 		# Jangan buffer respons agar streaming halaman Next.js tetap jalan.
 		flush_interval -1
 	}
