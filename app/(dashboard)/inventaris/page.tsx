@@ -398,7 +398,7 @@ async function InventoryContent({
             return (
             <div
               key={product.id}
-              className="space-y-3 rounded-[20px] border border-white/65 bg-white/25 p-4"
+              className="min-w-0 space-y-3 rounded-[20px] border border-white/65 bg-white/25 p-4"
             >
               <div className="flex flex-wrap items-center gap-2">
                 <p className="text-[15px] font-semibold">{product.name}</p>
@@ -431,15 +431,18 @@ async function InventoryContent({
                     const itemName = item?.name ?? "Bahan";
                     const unit = item?.unit ?? "";
                     return (
-                      <li key={row.id} className="flex items-center gap-2">
+                      <li
+                        key={row.id}
+                        className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center"
+                      >
                         {canManage ? (
                           <>
                             <form
                               action={updateRecipeItem}
-                              className="flex min-w-0 flex-1 items-center gap-1.5"
+                              className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 sm:flex-nowrap"
                             >
                               <input type="hidden" name="id" value={row.id} />
-                              <span className="flex h-9 min-w-0 flex-1 items-center truncate rounded-xl border border-white/80 bg-white/55 px-2.5 text-[13px] font-medium">
+                              <span className="flex h-9 w-full min-w-0 items-center truncate rounded-xl border border-white/80 bg-white/55 px-2.5 text-[13px] font-medium sm:w-auto sm:flex-1">
                                 {itemName}
                               </span>
                               <Input
@@ -462,7 +465,10 @@ async function InventoryContent({
                                 Simpan
                               </Button>
                             </form>
-                            <form action={deleteRecipeItem} className="shrink-0">
+                            <form
+                              action={deleteRecipeItem}
+                              className="shrink-0 self-end sm:self-auto"
+                            >
                               <input type="hidden" name="id" value={row.id} />
                               <ConfirmButton
                                 type="submit"

@@ -483,8 +483,8 @@ export function PosClient({
   }
 
   return (
-    <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_360px] lg:items-start">
-      <section className="space-y-4">
+    <div className="grid min-w-0 gap-4 lg:grid-cols-[minmax(0,1fr)_360px] lg:items-start">
+      <section className="min-w-0 space-y-4">
         <div className="ios-card space-y-3 p-4">
           <div className="flex items-center gap-2">
             <div className="relative min-w-0 flex-1">
@@ -560,13 +560,13 @@ export function PosClient({
                     if (!isBlocked) setDialog({ product, editingKey: null });
                   }}
                   className={cn(
-                    "ios-card flex flex-col items-start gap-1.5 p-4 text-left transition",
+                    "ios-card flex min-w-0 flex-col items-start gap-1.5 p-4 text-left transition",
                     isBlocked
                       ? "cursor-not-allowed opacity-65"
                       : "cursor-pointer hover:-translate-y-0.5 hover:shadow-ios-pop active:scale-[0.99]",
                   )}
                 >
-                  <span className="text-[15px] leading-snug font-semibold">
+                  <span className="text-[15px] leading-snug font-semibold break-words">
                     {product.name}
                   </span>
                   <span className="flex flex-wrap items-center gap-1.5">
@@ -616,7 +616,7 @@ export function PosClient({
         )}
       </section>
 
-      <aside className="ios-card space-y-4 p-5 lg:sticky lg:top-[104px]">
+      <aside className="ios-card min-w-0 space-y-4 p-5 lg:sticky lg:top-[104px]">
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-[18px] font-semibold tracking-[-0.02em]">
             Keranjang
@@ -835,7 +835,7 @@ export function PosClient({
                   aria-label="Kode voucher"
                   autoComplete="off"
                   maxLength={40}
-                  className="h-10 text-[13px] uppercase"
+                  className="h-10 min-w-0 flex-1 text-[13px] uppercase"
                 />
                 <Button
                   type="button"

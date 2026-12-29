@@ -37,8 +37,8 @@ export function AddRecipeItemForm({
       {state.error ? <InlineAlert message={state.error} /> : null}
       {state.success ? <InlineSuccess message={state.success} /> : null}
 
-      <div className="flex flex-wrap items-end gap-1.5">
-        <div className="min-w-[110px] flex-1">
+      <div className="flex min-w-0 flex-wrap items-end gap-1.5">
+        <div className="min-w-0 basis-full flex-1 sm:basis-40">
           <label
             htmlFor={`recipe-item-${productId}`}
             className="mb-1 block text-[12px] font-medium text-ios-secondary"
