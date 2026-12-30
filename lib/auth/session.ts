@@ -1,5 +1,6 @@
 import "server-only";
 
+import { cache } from "react";
 import { io } from "next/cache";
 import { redirect } from "next/navigation";
 import type { User } from "@supabase/supabase-js";
@@ -26,7 +27,7 @@ export type Session = {
  * Reads the signed-in user, profile, roles and permissions.
  * Returns null when there is no valid, active session.
  */
-async function readSession(): Promise<Session | null> {
+const readSession = cache(async (): Promise<Session | null> => {
   // Supabase reads the clock while checking the token. Defer to request time
   // so it never runs during prerendering.
   await io();
@@ -62,7 +63,7 @@ async function readSession(): Promise<Session | null> {
     permissions: parsed.permissions ?? [],
     mustChangePassword: Boolean(profile.must_change_password),
   };
-}
+});
 
 /**
  * Session for normal app pages and actions.
