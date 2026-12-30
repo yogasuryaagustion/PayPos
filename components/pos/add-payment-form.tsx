@@ -3,6 +3,7 @@
 import { useActionState, useState } from "react";
 import { LoaderCircle, Wallet } from "lucide-react";
 import { addOrderPayment, type FormState } from "@/app/actions/pos";
+import { QrisCode } from "@/components/pos/qris-code";
 import { Button } from "@/components/ui/button";
 import { InlineAlert, InlineSuccess } from "@/components/ui/flash";
 import { Field, Input } from "@/components/ui/input";
@@ -15,9 +16,13 @@ const INITIAL_STATE: FormState = {};
 export function AddPaymentForm({
   orderId,
   remaining,
+  qrisImage,
+  qrisPayload,
 }: {
   orderId: string;
   remaining: number;
+  qrisImage: string | null;
+  qrisPayload: string | null;
 }) {
   const [state, formAction, pending] = useActionState(
     addOrderPayment,
@@ -88,6 +93,24 @@ export function AddPaymentForm({
           Catat pembayaran
         </Button>
       </div>
+
+      {method === "qris" && (qrisPayload || qrisImage) ? (
+        <div className="flex items-center gap-3 rounded-2xl bg-white/70 p-3">
+          <QrisCode
+            payload={qrisPayload}
+            amount={applied}
+            image={qrisImage}
+            size={144}
+            className="w-36 shrink-0"
+            alt="Kode QRIS dinamis"
+          />
+          <p className="text-[12px] leading-relaxed text-ios-secondary">
+            {qrisPayload
+              ? `Kode QRIS dinamis ini sudah memuat nominal ${formatRupiah(applied)}. Minta pelanggan memindai dan membayar sebelum mencatat pembayaran.`
+              : "Minta pelanggan memindai kode QRIS toko sebelum mencatat pembayaran."}
+          </p>
+        </div>
+      ) : null}
 
       <p className="text-[13px] text-ios-secondary">
         {method === "cash" ? (

@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { validateStaticQrisPayload } from "@/lib/qris/emv";
 
 export const DEFAULT_STORE_NAME = "PayPos";
 export const DEFAULT_RECEIPT_TEXT = "Terima kasih telah berkunjung.";
@@ -32,17 +33,32 @@ export function parseQrisImage(value: unknown): string | null {
   return QRIS_DATA_URL_RE.test(value) ? value : null;
 }
 
-/** Reads the uploaded QRIS image, if any. */
-export async function getStoreQrisImage(
+/** Keeps only a valid static QRIS payload from the database. */
+export function parseQrisPayload(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  return validateStaticQrisPayload(value).payload;
+}
+
+export type StoreQris = {
+  image: string | null;
+  payload: string | null;
+};
+
+/** Reads the uploaded QRIS image and the static QRIS payload, if any. */
+export async function getStoreQris(
   client: SupabaseClient,
-): Promise<string | null> {
+): Promise<StoreQris> {
   const { data } = await client
     .from("store_settings")
-    .select("qris_image")
+    .select("*")
     .eq("id", 1)
     .maybeSingle();
 
-  return parseQrisImage((data as { qris_image?: unknown } | null)?.qris_image);
+  const row = (data ?? {}) as { qris_image?: unknown; qris_payload?: unknown };
+  return {
+    image: parseQrisImage(row.qris_image),
+    payload: parseQrisPayload(row.qris_payload),
+  };
 }
 
 function clampRate(value: unknown) {

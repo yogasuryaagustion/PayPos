@@ -29,6 +29,7 @@ import {
   type OrderType,
   type PaymentStatus,
 } from "@/lib/pos/order";
+import { getStoreQris } from "@/lib/settings/store";
 import { createClient } from "@/lib/supabase/server";
 
 export const metadata: Metadata = {
@@ -114,8 +115,13 @@ async function OrderDetailContent({
   if (!UUID_RE.test(id)) notFound();
 
   const supabase = await createClient();
-  const [{ data: order }, { data: itemsData }, { data: auditData }, { data: paymentData }] =
-    await Promise.all([
+  const [
+    { data: order },
+    { data: itemsData },
+    { data: auditData },
+    { data: paymentData },
+    qris,
+  ] = await Promise.all([
       supabase
         .from("orders")
         .select(
@@ -140,6 +146,7 @@ async function OrderDetailContent({
         .select("id, amount, payment_method, paid_at, cashier_name, note")
         .eq("order_id", id)
         .order("paid_at"),
+      getStoreQris(supabase),
     ]);
 
   if (!order) notFound();
@@ -506,6 +513,8 @@ async function OrderDetailContent({
             key={`${order.id as string}-${remaining}`}
             orderId={order.id as string}
             remaining={remaining}
+            qrisImage={qris.image}
+            qrisPayload={qris.payload}
           />
         </Card>
       ) : null}

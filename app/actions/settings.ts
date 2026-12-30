@@ -5,6 +5,7 @@ import { z } from "zod";
 import { actorLabel, writeAuditLog } from "@/lib/audit/log";
 import { PERMISSIONS } from "@/lib/auth/permissions";
 import { getSession } from "@/lib/auth/session";
+import { validateStaticQrisPayload } from "@/lib/qris/emv";
 import { createAdminClient } from "@/lib/supabase/admin";
 
 export type SettingsFormState = { error?: string; success?: string };
@@ -112,6 +113,16 @@ export async function updateStoreSettings(
   const qris = await readQrisImageUpdate(formData);
   if (qris.error) return { error: qris.error };
 
+  const rawQrisPayload = String(formData.get("qrisPayload") ?? "").trim();
+  let qrisPayload: string | null = null;
+  if (rawQrisPayload) {
+    const validated = validateStaticQrisPayload(rawQrisPayload);
+    if (!validated.payload) {
+      return { error: validated.error ?? "Payload QRIS tidak valid." };
+    }
+    qrisPayload = validated.payload;
+  }
+
   const admin = createAdminClient();
   const storeUpdate: Record<string, unknown> = {
     id: 1,
@@ -124,21 +135,29 @@ export async function updateStoreSettings(
   };
   if (qris.update.kind === "set") storeUpdate.qris_image = qris.update.dataUrl;
   if (qris.update.kind === "remove") storeUpdate.qris_image = null;
+  storeUpdate.qris_payload = qrisPayload;
 
   const { error } = await admin
     .from("store_settings")
     .upsert(storeUpdate, { onConflict: "id" });
 
   if (error) {
+    if (error.message?.includes("qris_payload")) {
+      return {
+        error:
+          "Kolom QRIS dinamis belum ada di database. Terapkan migrasi supabase/migrations/0022_store_qris_payload.sql terlebih dahulu.",
+      };
+    }
     return { error: "Gagal menyimpan pengaturan toko. Coba lagi." };
   }
 
-  const qrisNote =
+  const qrisNote = `${
     qris.update.kind === "set"
       ? " Gambar QRIS diperbarui."
       : qris.update.kind === "remove"
         ? " Gambar QRIS dihapus."
-        : "";
+        : ""
+  }${qrisPayload ? " Payload QRIS dinamis disimpan." : " Payload QRIS dinamis dikosongkan."}`;
 
   await writeAuditLog(admin, {
     action: "settings",
@@ -154,6 +173,7 @@ export async function updateStoreSettings(
       receiptText: parsed.data.receiptText,
       qrisImageChanged: qris.update.kind !== "none",
       qrisImageRemoved: qris.update.kind === "remove",
+      qrisDynamicEnabled: qrisPayload !== null,
     },
   });
 
@@ -168,6 +188,8 @@ export async function updateStoreSettings(
         ? "Pengaturan toko dan gambar QRIS disimpan."
         : qris.update.kind === "remove"
           ? "Pengaturan toko disimpan. Gambar QRIS dihapus."
-          : "Pengaturan toko disimpan.",
+          : qrisPayload
+            ? "Pengaturan toko disimpan. Kode QRIS dinamis aktif."
+            : "Pengaturan toko disimpan.",
   };
 }

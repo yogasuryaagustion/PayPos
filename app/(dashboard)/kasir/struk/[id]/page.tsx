@@ -1,11 +1,11 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import Link from "next/link";
-import Image from "next/image";
 import { notFound } from "next/navigation";
 import { ArrowLeft, Plus } from "lucide-react";
 import { AutoPrintReceipt } from "@/components/pos/auto-print-receipt";
 import { PrintButton } from "@/components/pos/print-button";
+import { QrisCode } from "@/components/pos/qris-code";
 import { Flash } from "@/components/ui/flash";
 import { PERMISSIONS } from "@/lib/auth/permissions";
 import { requirePermission } from "@/lib/auth/session";
@@ -22,7 +22,7 @@ import {
   type OrderType,
   type PaymentStatus,
 } from "@/lib/pos/order";
-import { getStoreQrisImage, getStoreSettings } from "@/lib/settings/store";
+import { getStoreQris, getStoreSettings } from "@/lib/settings/store";
 import { createClient } from "@/lib/supabase/server";
 
 export const metadata: Metadata = {
@@ -80,7 +80,7 @@ async function ReceiptContent({
     { data: itemsData },
     storeSettings,
     { data: paymentData },
-    qrisImage,
+    qris,
   ] = await Promise.all([
       supabase
         .from("orders")
@@ -102,7 +102,7 @@ async function ReceiptContent({
         .select("id, amount, payment_method, paid_at, note")
         .eq("order_id", id)
         .order("paid_at"),
-      getStoreQrisImage(supabase),
+      getStoreQris(supabase),
     ]);
 
   if (!order) notFound();
@@ -159,6 +159,11 @@ async function ReceiptContent({
   const isNew = query.baru === "1";
   const shouldAutoPrint = isNew && paymentStatus === "paid";
   const hasQrisPayment = payments.some((payment) => payment.method === "qris");
+  // Match what QrisCode renders: a dynamic code needs a remaining amount,
+  // while the uploaded image is always shown as a fallback.
+  const showQrisBlock =
+    hasQrisPayment &&
+    (Boolean(qris.image) || (Boolean(qris.payload) && remaining > 0));
 
   return (
     <div className="space-y-5">
@@ -359,21 +364,23 @@ async function ReceiptContent({
           ) : null}
         </div>
 
-        {qrisImage && hasQrisPayment ? (
+        {showQrisBlock ? (
           <>
             <div className="my-3 border-t border-dashed border-ios-label/40" />
             <div className="text-center">
               <p className="text-[12px] font-semibold">Pembayaran QRIS</p>
-              <Image
-                src={qrisImage}
+              <QrisCode
+                payload={qris.payload}
+                amount={remaining}
+                image={qris.image}
+                size={180}
+                className="mx-auto mt-2 w-[150px] rounded-lg"
                 alt="Kode QRIS toko"
-                width={180}
-                height={180}
-                unoptimized
-                className="mx-auto mt-2 h-auto w-[150px] rounded-lg bg-white object-contain"
               />
               <p className="mt-1 text-[11px] text-ios-secondary">
-                Pindai kode QRIS ini untuk pembayaran
+                {remaining > 0 && qris.payload
+                  ? `Pindai kode QRIS ini untuk melunasi sisa tagihan Rp ${new Intl.NumberFormat("id-ID").format(remaining)}`
+                  : "Pindai kode QRIS ini untuk pembayaran"}
               </p>
             </div>
           </>

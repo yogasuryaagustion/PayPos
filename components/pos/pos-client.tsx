@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useMemo, useState, useTransition } from "react";
-import Image from "next/image";
 import { useRouter } from "next/navigation";
 import {
   Check,
@@ -17,6 +16,7 @@ import {
 import { previewVoucher } from "@/app/actions/discounts";
 import { createOrder } from "@/app/actions/pos";
 import { QuickAvailabilityButton } from "@/components/menu/quick-availability";
+import { QrisCode, resolveQris } from "@/components/pos/qris-code";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { InlineAlert } from "@/components/ui/flash";
@@ -108,27 +108,6 @@ type AppliedVoucher = {
   maxDiscount: number | null;
 };
 
-function QrisCode({
-  src,
-  size,
-  className,
-}: {
-  src: string;
-  size: number;
-  className?: string;
-}) {
-  return (
-    <Image
-      src={src}
-      alt="Kode QRIS toko"
-      width={size}
-      height={size}
-      unoptimized
-      className={cn("h-auto rounded-xl bg-white object-contain", className)}
-    />
-  );
-}
-
 export function PosClient({
   products,
   availabilityProducts,
@@ -138,6 +117,7 @@ export function PosClient({
   canApproveDiscounts,
   canManageAvailability,
   qrisImage,
+  qrisPayload,
 }: {
   products: PosProduct[];
   availabilityProducts: AvailabilityProduct[];
@@ -147,6 +127,7 @@ export function PosClient({
   canApproveDiscounts: boolean;
   canManageAvailability: boolean;
   qrisImage: string | null;
+  qrisPayload: string | null;
 }) {
   const stockBlockedByProduct = useMemo(
     () =>
@@ -266,6 +247,14 @@ export function PosClient({
           ? "Masukkan nominal tunai atau QRIS."
           : null;
   const splitHasPayment = splitCash > 0 || splitQris > 0;
+  const qrisTotalRender = useMemo(
+    () => resolveQris(qrisPayload, total, qrisImage),
+    [qrisPayload, total, qrisImage],
+  );
+  const qrisSplitRender = useMemo(
+    () => resolveQris(qrisPayload, splitQrisApplied, qrisImage),
+    [qrisPayload, splitQrisApplied, qrisImage],
+  );
 
   const voucherInsufficient = Boolean(voucher && voucherDiscount <= 0);
   const manualDiscountInvalid = !voucher && manualDiscountRaw > subtotal;
@@ -1018,19 +1007,28 @@ export function PosClient({
                 <QrCode className="h-4 w-4" />
                 Pembayaran QRIS
               </p>
-              {qrisImage ? (
+              {qrisTotalRender ? (
                 <div className="mt-3 rounded-2xl bg-white p-3 shadow-ios">
                   <QrisCode
-                    src={qrisImage}
+                    payload={qrisPayload}
+                    amount={total}
+                    image={qrisImage}
                     size={220}
                     className="mx-auto max-w-[210px]"
+                    alt="Kode QRIS dinamis"
                   />
                 </div>
               ) : null}
               <p className="mt-2 leading-relaxed">
-                {qrisImage
-                  ? "Minta pelanggan memindai kode QRIS di atas, lalu tekan tombol terima pembayaran setelah dana masuk. Nominal tercatat pas sebesar total tagihan."
-                  : "Gambar QRIS belum diunggah di Pengaturan. Minta pelanggan memindai QRIS toko, lalu tekan tombol terima pembayaran setelah dana masuk. Nominal tercatat pas sebesar total tagihan."}
+                {qrisTotalRender?.kind === "dynamic"
+                  ? "Kode QRIS dinamis di atas sudah memuat nominal sebesar total tagihan. Minta pelanggan memindai dan membayar, lalu tekan tombol terima pembayaran setelah dana masuk."
+                  : qrisTotalRender?.kind === "image"
+                    ? "Minta pelanggan memindai kode QRIS di atas, lalu tekan tombol terima pembayaran setelah dana masuk. Nominal tercatat pas sebesar total tagihan."
+                    : qrisPayload
+                      ? total > 0
+                        ? "Kode QRIS dinamis belum bisa dibuat. Periksa payload QRIS di Pengaturan."
+                        : "Kode QRIS dinamis tampil setelah total tagihan lebih dari Rp 0. Tambahkan menu ke keranjang untuk membuat kode QR."
+                      : "Gambar QRIS belum diunggah di Pengaturan. Minta pelanggan memindai QRIS toko, lalu tekan tombol terima pembayaran setelah dana masuk. Nominal tercatat pas sebesar total tagihan."}
               </p>
             </div>
           ) : (
@@ -1067,25 +1065,30 @@ export function PosClient({
                   />
                 </label>
               </div>
-              {splitQris > 0 ? (
-                qrisImage ? (
-                  <div className="flex items-center gap-3 rounded-2xl bg-white/70 p-2.5">
-                    <QrisCode
-                      src={qrisImage}
-                      size={96}
-                      className="h-24 w-24 shrink-0"
-                    />
-                    <p className="text-[12px] leading-relaxed text-ios-secondary">
-                      Minta pelanggan memindai kode QRIS ini untuk bagian QRIS{" "}
-                      {formatRupiah(splitQrisApplied)}.
-                    </p>
-                  </div>
-                ) : (
+              {splitQris > 0 && qrisSplitRender ? (
+                <div className="flex items-center gap-3 rounded-2xl bg-white/70 p-2.5">
+                  <QrisCode
+                    payload={qrisPayload}
+                    amount={splitQrisApplied}
+                    image={qrisImage}
+                    size={96}
+                    className="w-24 shrink-0"
+                    alt="Kode QRIS dinamis"
+                  />
                   <p className="text-[12px] leading-relaxed text-ios-secondary">
-                    Gambar QRIS belum diunggah di Pengaturan. Catat pembayaran
-                    QRIS setelah dana masuk.
+                    {qrisSplitRender.kind === "dynamic"
+                      ? `Kode QRIS dinamis di atas sudah memuat nominal ${formatRupiah(splitQrisApplied)}. Minta pelanggan memindai dan membayar.`
+                      : `Minta pelanggan memindai kode QRIS ini untuk bagian QRIS ${formatRupiah(splitQrisApplied)}.`}
                   </p>
-                )
+                </div>
+              ) : splitQris > 0 ? (
+                <p className="text-[12px] leading-relaxed text-ios-secondary">
+                  {qrisPayload
+                    ? splitQrisApplied > 0
+                      ? "Kode QRIS dinamis belum bisa dibuat. Periksa payload QRIS di Pengaturan."
+                      : "Kode QRIS dinamis tampil setelah total tagihan lebih dari Rp 0. Tambahkan menu ke keranjang untuk membuat kode QR."
+                    : "Gambar QRIS belum diunggah di Pengaturan. Catat pembayaran QRIS setelah dana masuk."}
+                </p>
               ) : null}
               <button
                 type="button"
@@ -1213,20 +1216,28 @@ export function PosClient({
               Konfirmasi QRIS
             </h2>
             <p className="mt-1.5 text-[14px] leading-relaxed text-ios-secondary">
-              Pastikan pelanggan sudah memindai QRIS toko dan pembayaran
-              sebesar berikut sudah diterima.
+              {qrisTotalRender?.kind === "dynamic"
+                ? "Kode QRIS dinamis di bawah sudah memuat nominal tagihan. Pastikan pelanggan sudah memindai dan membayar sebesar berikut."
+                : qrisPayload && !qrisTotalRender
+                  ? "Kode QRIS dinamis belum bisa dibuat untuk total ini. Periksa payload QRIS di Pengaturan."
+                  : "Pastikan pelanggan sudah memindai QRIS toko dan pembayaran sebesar berikut sudah diterima."}
             </p>
-            {qrisImage ? (
+            {qrisTotalRender ? (
               <div className="mt-3 rounded-2xl bg-white p-3 shadow-ios">
                 <QrisCode
-                  src={qrisImage}
+                  payload={qrisPayload}
+                  amount={total}
+                  image={qrisImage}
                   size={220}
                   className="mx-auto max-w-[210px]"
+                  alt="Kode QRIS dinamis"
                 />
               </div>
             ) : (
               <p className="mt-3 rounded-2xl bg-ios-fill px-4 py-3 text-[13px] leading-relaxed text-ios-secondary">
-                Gambar QRIS belum diunggah di Pengaturan.
+                {qrisPayload
+                  ? "Kode QRIS dinamis belum bisa dibuat."
+                  : "QRIS belum diatur di Pengaturan."}
               </p>
             )}
             <p className="mt-3 rounded-2xl bg-ios-fill px-4 py-3 text-[22px] font-semibold tracking-[-0.02em]">

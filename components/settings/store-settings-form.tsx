@@ -7,9 +7,11 @@ import {
   updateStoreSettings,
   type SettingsFormState,
 } from "@/app/actions/settings";
+import { QrisCode } from "@/components/pos/qris-code";
 import { Button } from "@/components/ui/button";
 import { InlineAlert, InlineSuccess } from "@/components/ui/flash";
 import { Field, Input, Textarea } from "@/components/ui/input";
+import { validateStaticQrisPayload } from "@/lib/qris/emv";
 import type { StoreSettings } from "@/lib/settings/store";
 
 const INITIAL_STATE: SettingsFormState = {};
@@ -23,9 +25,11 @@ function rateValue(rate: number) {
 export function StoreSettingsForm({
   settings,
   qrisImage,
+  qrisPayload,
 }: {
   settings: StoreSettings;
   qrisImage: string | null;
+  qrisPayload: string | null;
 }) {
   const [state, formAction, pending] = useActionState(
     updateStoreSettings,
@@ -112,6 +116,7 @@ export function StoreSettingsForm({
           menampilkan teks.
         </p>
 
+        <QrisPayloadField qrisPayload={qrisPayload} />
         <QrisImageField key={qrisImage ?? "none"} qrisImage={qrisImage} />
       </div>
 
@@ -131,6 +136,72 @@ export function StoreSettingsForm({
         </Button>
       </div>
     </form>
+  );
+}
+
+function QrisPayloadField({ qrisPayload }: { qrisPayload: string | null }) {
+  const [value, setValue] = useState(qrisPayload ?? "");
+  const trimmed = value.trim();
+  const check = trimmed ? validateStaticQrisPayload(trimmed) : null;
+  const valid = Boolean(check?.payload);
+
+  return (
+    <div className="space-y-3 rounded-2xl border border-white/65 bg-white/25 p-4">
+      <div className="flex items-start gap-3">
+        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] bg-ios-blue-soft text-ios-blue">
+          <QrCode className="h-[18px] w-[18px]" />
+        </span>
+        <div>
+          <h3 className="text-[15px] font-semibold tracking-[-0.01em]">
+            Kode QRIS dinamis
+          </h3>
+          <p className="mt-0.5 text-[12px] leading-relaxed text-ios-secondary">
+            Tempel teks payload QRIS statis milik toko. Aplikasi membuat kode
+            QRIS baru yang sudah berisi nominal total tagihan untuk setiap
+            transaksi.
+          </p>
+        </div>
+      </div>
+
+      <Field label="Payload QRIS statis" htmlFor="qrisPayload">
+        <Textarea
+          id="qrisPayload"
+          name="qrisPayload"
+          value={value}
+          onChange={(event) => setValue(event.target.value)}
+          placeholder="000201010211..."
+          autoComplete="off"
+          spellCheck={false}
+          maxLength={1500}
+          rows={4}
+          className="font-mono text-[12px] break-all"
+        />
+      </Field>
+      <p className="text-[12px] leading-relaxed text-ios-gray">
+        Cara mendapatkannya: pindai gambar QRIS statis toko dengan aplikasi
+        pemindai QR yang menampilkan teks, lalu salin seluruh teks yang diawali
+        000201. Kosongkan kolom ini untuk menonaktifkan QRIS dinamis.
+      </p>
+      {check?.error ? (
+        <p className="text-[12px] font-medium text-ios-red">{check.error}</p>
+      ) : null}
+      {valid ? (
+        <div className="flex items-center gap-3 rounded-xl bg-white/70 p-3">
+          <QrisCode
+            payload={check?.payload ?? null}
+            amount={10000}
+            image={null}
+            size={144}
+            className="w-36 shrink-0"
+            alt="Pratinjau QRIS dinamis"
+          />
+          <p className="text-[12px] leading-relaxed text-ios-secondary">
+            Pratinjau kode QRIS dinamis untuk contoh nominal Rp 10.000. Nominal
+            asli mengikuti total tagihan di kasir.
+          </p>
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -180,11 +251,11 @@ function QrisImageField({ qrisImage }: { qrisImage: string | null }) {
         </span>
         <div>
           <h3 className="text-[15px] font-semibold tracking-[-0.01em]">
-            Gambar QRIS toko
+            Gambar QRIS toko (cadangan)
           </h3>
           <p className="mt-0.5 text-[12px] leading-relaxed text-ios-secondary">
-            Tampil di layar kasir saat metode QRIS dipilih dan di struk
-            pesanan yang memiliki pembayaran QRIS.
+            Dipakai bila payload QRIS dinamis belum diisi. Tampil di layar
+            kasir dan struk pesanan yang memiliki pembayaran QRIS.
           </p>
         </div>
       </div>

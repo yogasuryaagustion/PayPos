@@ -10,7 +10,7 @@ import { Flash } from "@/components/ui/flash";
 import { PERMISSIONS } from "@/lib/auth/permissions";
 import { requirePermission } from "@/lib/auth/session";
 import { formatDateTime } from "@/lib/pos/order";
-import { getStoreQrisImage, getStoreSettings } from "@/lib/settings/store";
+import { getStoreQris, getStoreSettings } from "@/lib/settings/store";
 import type { AvailabilityProduct } from "@/lib/menu/availability";
 import { getMenuStockAlerts, stockIssueMap } from "@/lib/menu/stock-alerts";
 import type {
@@ -53,7 +53,7 @@ async function KasirContent({
     { data: modifiersData },
     { data: linksData },
     storeSettings,
-    qrisImage,
+    qris,
     { data: hasPinData },
     stockAlerts,
   ] = await Promise.all([
@@ -93,7 +93,7 @@ async function KasirContent({
       .order("name"),
     supabase.from("product_modifier_groups").select("product_id, group_id"),
     getStoreSettings(supabase),
-    getStoreQrisImage(supabase),
+    getStoreQris(supabase),
     supabase.rpc("has_cashier_pin"),
     getMenuStockAlerts(supabase),
   ]);
@@ -284,7 +284,8 @@ async function KasirContent({
               PERMISSIONS.discountsApprove,
             )}
             canManageAvailability={canManageAvailability}
-            qrisImage={qrisImage}
+            qrisImage={qris.image}
+            qrisPayload={qris.payload}
           />
         </>
       ) : (

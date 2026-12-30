@@ -23,7 +23,7 @@ Penjelasan alur kerja sistem dalam bahasa sederhana ada di [docs/ALUR-KERJA.md](
 14. **Stok, HPP, dan belanja** — setiap bahan memiliki harga per satuan (HPP). Halaman belanja stok menambah stok dan memperbarui HPP. Stok opname menyesuaikan banyak bahan sekaligus. Dasbor menampilkan peringatan stok menipis.
 15. **Laporan lanjutan & ekspor** — margin per menu dari resep × HPP, analisis jam sibuk, ringkasan diskon dan piutang, ringkasan harian pemilik yang dapat dibagikan lewat WhatsApp atau disalin, serta ekspor CSV untuk pesanan, item, dan sesi kas (`/laporan/ekspor`).
 16. **Jejak audit diperluas** — mencatat perubahan menu, harga, stok, kas, diskon, voucher, pembayaran, pengguna, dan pengaturan selain pembatalan dan refund.
-17. **QRIS toko** — admin dapat mengunggah gambar QRIS (PNG, JPG, atau WebP, maksimal 1 MB) di Pengaturan. Gambar QRIS tampil di layar kasir pada metode QRIS dan split, serta di struk pesanan yang memiliki pembayaran QRIS.
+17. **QRIS dinamis** — admin menempel payload QRIS statis (teks EMVCo dari QRIS toko) di Pengaturan. Aplikasi membuat kode QRIS dinamis yang sudah memuat nominal total tagihan untuk layar kasir, split bill, pelunasan pesanan, dan sisa tagihan di struk. Gambar QRIS statis (PNG, JPG, atau WebP, maksimal 1 MB) tetap bisa diunggah sebagai cadangan. Kode QR dibuat di browser, jadi nominal pelanggan tidak dikirim ke server.
 18. **Bahan terbuang & food cost aktual** — catat bahan rusak, kedaluwarsa, tumpah, atau kelebihan porsi dengan pengurangan stok otomatis dan jejak audit. Laporan food cost aktual menambahkan nilai bahan terbuang dan selisih kurang stok opname ke HPP teoretis resep, lengkap dengan food cost % dan ekspor CSV.
 19. **Layar kunci PIN & ganti kasir cepat** — kasir dapat membuat PIN 4–6 digit setelah memverifikasi kata sandi akun. Layar kasir terkunci otomatis setelah 5 menit tanpa aktivitas atau lewat tombol **Kunci layar**. Di layar terkunci, kasir membuka layar dengan PIN sendiri atau memilih kasir lain dan memasukkan PIN kasir tujuan untuk memindahkan sesi tablet. PIN salah 5 kali mengunci layar selama 5 menit; PIN disimpan sebagai hash scrypt dan perubahan kasir tercatat di jejak audit.
 20. **Biaya operasional & laba bersih sederhana** — catat sewa tempat, gaji, listrik & air, gas, kemasan, perlengkapan, perawatan, promosi, dan biaya lain lewat halaman **Biaya operasional**, lengkap dengan jejak audit dan ekspor CSV. Laporan menambahkan kartu **Laba bersih sederhana** = penjualan bersih − food cost aktual − biaya operasional, beserta rincian per kategori dan ekspor CSV laba bersih.
@@ -45,7 +45,7 @@ Penjelasan alur kerja sistem dalam bahasa sederhana ada di [docs/ALUR-KERJA.md](
 
 2. Salin `.env.example` menjadi `.env.local`, lalu isi nilai Supabase dan akun admin awal.
 
-3. Terapkan semua migrasi di `supabase/migrations/` secara berurutan (`0001` sampai `0021`) ke database Supabase.
+3. Terapkan semua migrasi di `supabase/migrations/` secara berurutan (`0001` sampai `0022`) ke database Supabase.
 
 4. Buat akun administrator pertama:
 
@@ -232,7 +232,7 @@ Skrip memeriksa checksum backup, membuat database sementara `paypos_restore_dril
 
 Uji restore juga dijadwalkan otomatis setiap Minggu pukul 03.30 WIB lewat `paypos-restore-drill.timer` di `deploy/backup/`. Job menolak backup yang lebih tua dari `RESTORE_MAX_BACKUP_AGE_HOURS` (default 36 jam) dan mengirim alarm ke Telegram atau webhook bila restore gagal.
 
-Untuk pemulihan bencana ke proyek Supabase baru: terapkan migrasi `0001`–`0021`, siapkan akun admin, pulihkan `public.dump` dan akun auth dengan bantuan administrator database, lalu jalankan uji restore dan cek aplikasi per peran. Jangan menjalankan restore ke database produksi tanpa persetujuan dan backup terbaru.
+Untuk pemulihan bencana ke proyek Supabase baru: terapkan migrasi `0001`–`0022`, siapkan akun admin, pulihkan `public.dump` dan akun auth dengan bantuan administrator database, lalu jalankan uji restore dan cek aplikasi per peran. Jangan menjalankan restore ke database produksi tanpa persetujuan dan backup terbaru.
 
 ### Daftar periksa sebelum produksi
 

@@ -4,7 +4,7 @@ import { StoreSettingsForm } from "@/components/settings/store-settings-form";
 import { Card, CardDescription, CardTitle } from "@/components/ui/card";
 import { PERMISSIONS } from "@/lib/auth/permissions";
 import { requirePermission } from "@/lib/auth/session";
-import { getStoreQrisImage, getStoreSettings } from "@/lib/settings/store";
+import { getStoreQris, getStoreSettings } from "@/lib/settings/store";
 import { createClient } from "@/lib/supabase/server";
 
 export const metadata: Metadata = {
@@ -22,9 +22,9 @@ export default function SettingsPage() {
 async function SettingsContent() {
   await requirePermission(PERMISSIONS.settingsManage);
   const supabase = await createClient();
-  const [settings, qrisImage] = await Promise.all([
+  const [settings, qris] = await Promise.all([
     getStoreSettings(supabase),
-    getStoreQrisImage(supabase),
+    getStoreQris(supabase),
   ]);
 
   return (
@@ -34,13 +34,17 @@ async function SettingsContent() {
           Pengaturan toko
         </h1>
         <p className="mt-1.5 text-[15px] text-ios-secondary">
-          Atur nama toko, pajak, biaya layanan, teks struk, dan gambar QRIS
+          Atur nama toko, pajak, biaya layanan, teks struk, dan QRIS dinamis
           untuk transaksi baru.
         </p>
       </header>
 
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_320px] lg:items-start">
-        <StoreSettingsForm settings={settings} qrisImage={qrisImage} />
+        <StoreSettingsForm
+          settings={settings}
+          qrisImage={qris.image}
+          qrisPayload={qris.payload}
+        />
 
         <Card>
           <CardTitle>Catatan</CardTitle>
@@ -57,8 +61,13 @@ async function SettingsContent() {
               kasir.
             </li>
             <li>
-              Gambar QRIS toko tampil di layar kasir saat metode QRIS dipilih
-              dan di struk pesanan yang memiliki pembayaran QRIS.
+              Kode QRIS dinamis dibuat dari payload QRIS statis dan memuat
+              nominal total tagihan. Kode tampil di layar kasir, halaman
+              pelunasan, dan struk yang masih punya sisa tagihan.
+            </li>
+            <li>
+              Gambar QRIS toko dipakai sebagai cadangan bila payload QRIS
+              belum diisi.
             </li>
             <li>
               Hanya peran dengan izin kelola pengaturan yang dapat membuka
