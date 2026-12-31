@@ -1,6 +1,6 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
+import { revalidatePath, updateTag } from "next/cache";
 import { z } from "zod";
 import { actorLabel, writeAuditLog } from "@/lib/audit/log";
 import { PERMISSIONS } from "@/lib/auth/permissions";
@@ -85,6 +85,7 @@ export async function setProductAvailability(input: {
   revalidatePath("/menu");
   revalidatePath(`/menu/${productId}`);
   revalidatePath("/dashboard");
+  updateTag("kasir-menu");
 
   return {
     success: available

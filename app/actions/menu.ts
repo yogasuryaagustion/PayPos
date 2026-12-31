@@ -1,6 +1,6 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
+import { revalidatePath, updateTag } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { actorLabel, writeAuditLog } from "@/lib/audit/log";
@@ -79,6 +79,7 @@ function finish(
 ): never {
   revalidatePath("/menu");
   if (path !== "/menu") revalidatePath(path);
+  updateTag("kasir-menu");
   redirect(`${path}?${key}=${encodeURIComponent(message)}`);
 }
 
@@ -136,6 +137,7 @@ export async function createCategory(
   });
 
   revalidatePath("/menu");
+  updateTag("kasir-menu");
   return { success: `Kategori ${parsed.data.name} ditambahkan.` };
 }
 
@@ -315,6 +317,7 @@ export async function createProduct(
   });
 
   revalidatePath("/menu");
+  updateTag("kasir-menu");
   redirect(
     `/menu/${data.id}?ok=${encodeURIComponent(
       "Produk ditambahkan. Atur variasi dan topping di halaman ini.",
@@ -515,6 +518,7 @@ export async function createVariant(
   });
 
   revalidatePath(`/menu/${productId}`);
+  updateTag("kasir-menu");
   return { success: `Variasi ${parsed.data.name} ditambahkan.` };
 }
 
@@ -653,6 +657,7 @@ export async function createModifierGroup(
   }
 
   revalidatePath("/menu/topping");
+  updateTag("kasir-menu");
   return { success: `Grup topping ${parsed.data.name} ditambahkan.` };
 }
 
@@ -789,6 +794,7 @@ export async function createModifier(
   });
 
   revalidatePath("/menu/topping");
+  updateTag("kasir-menu");
   return { success: `Pilihan ${parsed.data.name} ditambahkan.` };
 }
 

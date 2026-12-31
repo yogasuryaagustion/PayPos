@@ -10,7 +10,7 @@ import { Flash } from "@/components/ui/flash";
 import { PERMISSIONS } from "@/lib/auth/permissions";
 import { requirePermission } from "@/lib/auth/session";
 import { formatDateTime } from "@/lib/pos/order";
-import { getStoreConfig } from "@/lib/settings/store";
+import { getCachedStoreConfig, getKasirMenu } from "@/lib/pos/kasir-cache";
 import type { AvailabilityProduct } from "@/lib/menu/availability";
 import { getMenuStockAlerts, stockIssueMap } from "@/lib/menu/stock-alerts";
 import type {
@@ -45,57 +45,31 @@ async function KasirContent({
   const supabase = await createClient();
 
   const [
-    { data: cashSession },
-    { data: categoriesData },
-    { data: productsData },
-    { data: variantsData },
-    { data: groupsData },
-    { data: modifiersData },
-    { data: linksData },
+    menu,
     storeConfig,
+    { data: cashSession },
     { data: hasPinData },
     stockAlerts,
   ] = await Promise.all([
+    getKasirMenu(),
+    getCachedStoreConfig(),
     supabase
       .from("cash_sessions")
       .select("id, opened_by_name, opened_at, opening_cash")
       .eq("status", "open")
       .maybeSingle(),
-    supabase
-      .from("categories")
-      .select("id, name")
-      .eq("is_active", true)
-      .order("sort_order")
-      .order("name"),
-    supabase
-      .from("products")
-      .select("id, name, base_price, category_id, is_active")
-      .order("sort_order")
-      .order("name"),
-    supabase
-      .from("product_variants")
-      .select("id, product_id, name, price")
-      .eq("is_active", true)
-      .order("sort_order")
-      .order("name"),
-    supabase
-      .from("modifier_groups")
-      .select("id, name, is_required, min_select, max_select")
-      .eq("is_active", true)
-      .order("sort_order")
-      .order("name"),
-    supabase
-      .from("modifiers")
-      .select("id, group_id, name, price")
-      .eq("is_active", true)
-      .order("sort_order")
-      .order("name"),
-    supabase.from("product_modifier_groups").select("product_id, group_id"),
-    getStoreConfig(supabase),
     supabase.rpc("has_cashier_pin"),
     getMenuStockAlerts(supabase),
   ]);
 
+  const {
+    categories: categoriesData,
+    products: productsData,
+    variants: variantsData,
+    modifierGroups: groupsData,
+    modifiers: modifiersData,
+    productModifierGroups: linksData,
+  } = menu;
   const { settings: storeSettings, qris } = storeConfig;
   const hasPin = hasPinData === true;
 

@@ -1,6 +1,6 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
+import { revalidatePath, updateTag } from "next/cache";
 import { z } from "zod";
 import { actorLabel, writeAuditLog } from "@/lib/audit/log";
 import { PERMISSIONS } from "@/lib/auth/permissions";
@@ -181,6 +181,7 @@ export async function updateStoreSettings(
   revalidatePath("/kasir", "layout");
   revalidatePath("/kasir/struk", "layout");
   revalidatePath("/pesanan", "layout");
+  updateTag("store-settings");
 
   return {
     success:
