@@ -513,7 +513,7 @@ async function OrderDetailContent({
             key={`${order.id as string}-${remaining}`}
             orderId={order.id as string}
             remaining={remaining}
-            qrisImage={qris.image}
+            qrisImage={qris.payload ? null : qris.image}
             qrisPayload={qris.payload}
           />
         </Card>

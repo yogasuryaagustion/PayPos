@@ -22,7 +22,7 @@ import {
   type OrderType,
   type PaymentStatus,
 } from "@/lib/pos/order";
-import { getStoreQris, getStoreSettings } from "@/lib/settings/store";
+import { getStoreConfig } from "@/lib/settings/store";
 import { createClient } from "@/lib/supabase/server";
 
 export const metadata: Metadata = {
@@ -78,9 +78,8 @@ async function ReceiptContent({
   const [
     { data: order },
     { data: itemsData },
-    storeSettings,
+    storeConfig,
     { data: paymentData },
-    qris,
   ] = await Promise.all([
       supabase
         .from("orders")
@@ -96,15 +95,15 @@ async function ReceiptContent({
         )
         .eq("order_id", id)
         .order("sort_order"),
-      getStoreSettings(supabase),
+      getStoreConfig(supabase),
       supabase
         .from("order_payments")
         .select("id, amount, payment_method, paid_at, note")
         .eq("order_id", id)
         .order("paid_at"),
-      getStoreQris(supabase),
     ]);
 
+  const { settings: storeSettings, qris } = storeConfig;
   if (!order) notFound();
 
   const items: ReceiptItem[] = (itemsData ?? []).map((row) => ({

@@ -44,21 +44,40 @@ export type StoreQris = {
   payload: string | null;
 };
 
-/** Reads the uploaded QRIS image and the static QRIS payload, if any. */
-export async function getStoreQris(
+/** Store settings plus QRIS data, read together in one query. */
+export type StoreConfig = {
+  settings: StoreSettings;
+  qris: StoreQris;
+};
+
+/** Reads settings and QRIS data from store_settings with a single query. */
+export async function getStoreConfig(
   client: SupabaseClient,
-): Promise<StoreQris> {
+): Promise<StoreConfig> {
   const { data } = await client
     .from("store_settings")
     .select("*")
     .eq("id", 1)
     .maybeSingle();
 
-  const row = (data ?? {}) as { qris_image?: unknown; qris_payload?: unknown };
-  return {
-    image: parseQrisImage(row.qris_image),
-    payload: parseQrisPayload(row.qris_payload),
+  const row = (data ?? {}) as {
+    qris_image?: unknown;
+    qris_payload?: unknown;
   };
+  return {
+    settings: parseStoreSettings(row),
+    qris: {
+      image: parseQrisImage(row.qris_image),
+      payload: parseQrisPayload(row.qris_payload),
+    },
+  };
+}
+
+/** Reads the uploaded QRIS image and the static QRIS payload, if any. */
+export async function getStoreQris(
+  client: SupabaseClient,
+): Promise<StoreQris> {
+  return (await getStoreConfig(client)).qris;
 }
 
 function clampRate(value: unknown) {

@@ -32,9 +32,12 @@ const readSession = cache(async (): Promise<Session | null> => {
   // so it never runs during prerendering.
   await io();
   const supabase = await createClient();
+  // The proxy already verified and refreshed the auth token with getUser().
+  // Reading the session here avoids a second auth request per page.
   const {
-    data: { user },
-  } = await supabase.auth.getUser();
+    data: { session },
+  } = await supabase.auth.getSession();
+  const user = session?.user;
 
   if (!user) return null;
 

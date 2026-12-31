@@ -4,7 +4,7 @@ import { StoreSettingsForm } from "@/components/settings/store-settings-form";
 import { Card, CardDescription, CardTitle } from "@/components/ui/card";
 import { PERMISSIONS } from "@/lib/auth/permissions";
 import { requirePermission } from "@/lib/auth/session";
-import { getStoreQris, getStoreSettings } from "@/lib/settings/store";
+import { getStoreConfig } from "@/lib/settings/store";
 import { createClient } from "@/lib/supabase/server";
 
 export const metadata: Metadata = {
@@ -22,10 +22,7 @@ export default function SettingsPage() {
 async function SettingsContent() {
   await requirePermission(PERMISSIONS.settingsManage);
   const supabase = await createClient();
-  const [settings, qris] = await Promise.all([
-    getStoreSettings(supabase),
-    getStoreQris(supabase),
-  ]);
+  const { settings, qris } = await getStoreConfig(supabase);
 
   return (
     <div className="space-y-6">
