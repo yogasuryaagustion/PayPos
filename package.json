@@ -8,6 +8,7 @@
     "start": "next start",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
+    "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test \"lib/**/*.test.ts\"",
     "check:prod": "node scripts/check-production-env.mjs",
     "backup:db": "bash scripts/backup-supabase.sh",
     "backup:job": "bash scripts/backup-job.sh",
